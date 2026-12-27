@@ -1,0 +1,397 @@
+"""A positive verdict requires a fresh full read and two consistent inventories."""
+
+import json
+import os
+import stat
+import time
+import unicodedata
+from collections import defaultdict
+from contextlib import ExitStack
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import NamedTuple
+
+from .report import explain, render
+
+CHUNK = 1024 * 1024
+KINDS = (
+    "matched",
+    "resumed",
+    "missing",
+    "extra",
+    "truncated",
+    "larger",
+    "changed",
+    "conflict",
+    "unreadable",
+    "unstable",
+    "skipped",
+)
+
+
+class Entry(NamedTuple):
+    kind: str
+    device: int
+    inode: int
+    size: int
+    modified: int
+    changed: int
+
+
+class _Stopped(Exception):
+    pass
+
+
+class _Unstable(Exception):
+    pass
+
+
+def _entry(st):
+    flags = getattr(st, "st_file_attributes", 0)
+    if flags & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE):
+        kind = "special"
+    elif stat.S_ISREG(st.st_mode):
+        kind = "file"
+    elif stat.S_ISDIR(st.st_mode):
+        kind = "directory"
+    else:
+        kind = "special"
+    # On Windows 3.13, path stat and descriptor stat may disagree on ctime
+    # (creation vs metadata change). Use birth time consistently when available.
+    stamp = getattr(st, "st_birthtime_ns", 0) if os.name == "nt" else st.st_ctime_ns
+    return Entry(kind, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stamp)
+
+
+def _root(path):
+    if not os.fspath(path):
+        raise ValueError("Choose a directory.")
+    path = Path(path)
+    if _entry(path.lstat()).kind != "directory":
+        raise ValueError(
+            f"Expected a regular directory, not a link or special file: {path}"
+        )
+    return path.resolve(strict=True)
+
+
+def _inside(path, root):
+    # Also catch aliases such as a mapped drive and its network share.
+    return (
+        path == root
+        or root in path.parents
+        or any(parent.samefile(root) for parent in (path, *path.parents))
+    )
+
+
+def _external(path, roots, *, previous=False):
+    path = Path(path)
+    if not path.name or (os.name == "nt" and ":" in path.name):
+        raise ValueError(f"Invalid output filename: {path}")
+    parent = path.parent.resolve(strict=True)
+    if not parent.is_dir() or any(_inside(parent, root) for root in roots):
+        raise ValueError(f"Choose an existing directory outside both trees: {path}")
+    target = parent / path.name
+    if previous:
+        if _entry(target.lstat()).kind != "file":
+            raise ValueError(f"Expected a checkpoint file: {path}")
+    elif os.path.lexists(target):
+        raise FileExistsError(f"Output already exists: {target}")
+    return target
+
+
+def _read_cache(path, header):
+    cache = {}
+    with path.open("r", encoding="ascii") as src:
+        if json.loads(src.readline()) != header:
+            raise ValueError("Checkpoint does not belong to this pair of folders.")
+        for line in src:
+            if not line.endswith("\n"):  # power loss during the last append
+                break
+            record = json.loads(line)
+            if not (
+                isinstance(record, list)
+                and len(record) == 3
+                and isinstance(record[0], str)
+            ):
+                raise ValueError("Malformed checkpoint record.")
+            cache[record[0]] = record[1:]
+    return cache
+
+
+def _inventory(root, stop, notify):
+    """Use lstat rather than DirEntry.stat so Windows supplies the file ID."""
+    entries, errors = {}, {}
+    todo = [root]
+    while todo:
+        stop()
+        folder = todo.pop()
+        key = folder.relative_to(root).as_posix()
+        try:
+            directory = _entry(folder.lstat())
+            if directory.kind != "directory" or (
+                key in entries and entries[key] != directory
+            ):
+                errors[key] = "unstable"
+                continue
+            entries[key] = directory
+            with os.scandir(folder) as children:
+                for child in children:
+                    stop()
+                    name = child.name if key == "." else key + "/" + child.name
+                    obj = Path(child.path)
+                    notify(name)
+                    try:
+                        item = _entry(obj.lstat())
+                        entries[name] = item
+                        if item.kind == "special" or item.device != directory.device:
+                            errors[name] = "skipped"
+                        elif item.kind == "directory":
+                            todo.append(obj)
+                    except OSError:
+                        errors[name] = "unreadable"
+        except OSError:
+            errors[key] = "unreadable"
+    return entries, errors
+
+
+def _first_difference(x, y):
+    low, high = 0, len(x)
+    while high - low > 1:
+        middle = (low + high) // 2
+        if x[low:middle] == y[low:middle]:
+            low = middle
+        else:
+            high = middle
+    return low
+
+
+def _compare(left, right, old, new, stop):
+    """Compare streams together. Size alone cannot establish a matching prefix."""
+    with left.open("rb") as src, right.open("rb") as dst:
+
+        def stable():
+            if (
+                _entry(os.fstat(src.fileno())) != old
+                or _entry(os.fstat(dst.fileno())) != new
+            ):
+                raise _Unstable
+
+        stable()
+        offset = 0
+        end = min(old.size, new.size)
+        difference = None
+        while offset < end:
+            stop()
+            n = min(CHUNK, end - offset)
+            x, y = src.read(n), dst.read(n)
+            if len(x) != n or len(y) != n:
+                raise _Unstable
+            if x != y:
+                difference = offset + _first_difference(x, y)
+                break
+            offset += n
+        if offset == end and old.size == new.size and (src.read(1) or dst.read(1)):
+            raise _Unstable
+        stable()
+        if difference is not None:
+            return "changed", difference
+        if old.size > new.size:
+            return "truncated", None
+        if old.size < new.size:
+            return "larger", None
+        return "matched", None
+
+
+def _names(entries, originals):
+    result = defaultdict(list)
+    for path, item in entries.items():
+        if item.kind == "file" and path not in originals:
+            result[(unicodedata.normalize("NFC", path).casefold(), item.size)].append(
+                path
+            )
+    return result
+
+
+def _verdict(counts, cancelled, files):
+    if cancelled or any(counts[k] for k in ("unreadable", "unstable", "skipped")):
+        return "incomplete"
+    if any(
+        counts[k] for k in ("missing", "truncated", "larger", "changed", "conflict")
+    ):
+        return "different"
+    if not files or counts["resumed"] or counts["extra"]:
+        return "review"
+    if counts["matched"] != files:
+        return "incomplete"
+    return "verified"
+
+
+def verify(
+    source,
+    destination,
+    *,
+    checkpoint=None,
+    resume=None,
+    report=None,
+    lang="en",
+    progress=None,
+    cancel=None,
+):
+    """Inspect folders. Any requested output must be a new file outside both trees."""
+    if lang not in ("en", "zh"):
+        raise ValueError("Language must be en or zh.")
+    src, dst = roots = _root(source), _root(destination)
+    if _inside(src, dst) or _inside(dst, src):
+        raise ValueError("Choose separate, non-nested folders.")
+    export = _external(report, roots) if report is not None else None
+    state = _external(checkpoint, roots) if checkpoint is not None else None
+    if export and export.suffix.lower() not in (".html", ".json"):
+        raise ValueError("Use .html or .json for the report.")
+    if state and (state.suffix.lower() != ".jsonl" or state == export):
+        raise ValueError("Choose a separate .jsonl checkpoint file.")
+    header = {"spaceproof": 1, "source": str(src), "destination": str(dst)}
+    cache = (
+        _read_cache(_external(resume, roots, previous=True), header) if resume else {}
+    )
+    counts = dict.fromkeys(KINDS, 0)
+    issues = []
+    cancelled = False
+    phase, done, total = "scan", 0, 0
+    last = 0.0
+    left, right = {}, {}
+    same_volume = src.stat().st_dev == dst.stat().st_dev
+
+    def notify(path="", force=False):
+        nonlocal last
+        if progress and (force or time.monotonic() - last >= 0.1):
+            last = time.monotonic()
+            progress({"phase": phase, "done": done, "total": total, "path": path})
+
+    def stop():
+        if cancel is not None and cancel.is_set():
+            raise _Stopped
+
+    def issue(path, kind, **fields):
+        counts[kind] += 1
+        issues.append(
+            dict(path=path, kind=kind, detail=explain(lang, kind, **fields), **fields)
+        )
+
+    def scan(root):
+        return _inventory(root, stop, notify)
+
+    with ExitStack() as stack:
+        log = None
+        if state:
+            log = stack.enter_context(state.open("x", encoding="ascii", newline="\n"))
+            print(json.dumps(header), file=log, flush=True)
+        try:
+            notify(force=True)
+            left, e1 = scan(src)
+            right, e2 = scan(dst)
+            blocked = set(e1) | set(e2)
+            for side, errors in (("source", e1), ("destination", e2)):
+                for path, kind in sorted(errors.items()):
+                    issue(path, kind, side=side)
+            alternatives = _names(right, left)
+            original_ids = (
+                {
+                    (x.device, x.inode)
+                    for x in left.values()
+                    if x.kind == "file" and x.inode
+                }
+                if same_volume
+                else set()
+            )
+            names = sorted((left.keys() | right.keys()) - {"."})
+            phase, total = "compare", len(names)
+            notify(force=True)
+            for name in names:
+                stop()
+                a, b = left.get(name), right.get(name)
+                done += 1
+                notify(name)
+                if blocked and (
+                    name in blocked
+                    or any(p.as_posix() in blocked for p in Path(name).parents)
+                ):
+                    continue
+                if a is None:
+                    issue(name, "extra")
+                elif b is None:
+                    candidates = alternatives.get(
+                        (unicodedata.normalize("NFC", name).casefold(), a.size)
+                    )
+                    hint = (
+                        candidates[0]
+                        if a.kind == "file" and candidates and len(candidates) == 1
+                        else ""
+                    )
+                    issue(name, "missing", candidate=hint)
+                elif a.kind != b.kind:
+                    issue(name, "conflict")
+                elif a.kind == "file":
+                    if (b.device, b.inode) in original_ids:
+                        issue(name, "conflict", shared=True)
+                        continue
+                    signatures = [list(a), list(b)]
+                    if cache.get(name) == signatures:
+                        counts["resumed"] += 1
+                    else:
+                        try:
+                            kind, offset = _compare(src / name, dst / name, a, b, stop)
+                        except _Unstable:
+                            issue(name, "unstable")
+                            continue
+                        except OSError:
+                            issue(name, "unreadable")
+                            continue
+                        if kind != "matched":
+                            issue(
+                                name,
+                                kind,
+                                source_bytes=a.size,
+                                destination_bytes=b.size,
+                                offset=offset,
+                            )
+                            continue
+                        counts["matched"] += 1
+                    if log is not None:
+                        print(json.dumps([name, *signatures]), file=log, flush=True)
+            phase, done, total = "rescan", 0, 0
+            notify(force=True)
+            for root, first, errors, side in (
+                (src, left, e1, "source"),
+                (dst, right, e2, "destination"),
+            ):
+                final, failures = scan(root)
+                for path in sorted(
+                    first.keys() | final.keys() | failures.keys() | errors.keys()
+                ):
+                    if first.get(path) != final.get(path) or failures.get(
+                        path
+                    ) != errors.get(path):
+                        issue(path, "unstable", side=side)
+            stop()
+        except _Stopped:
+            cancelled = True
+    files = sum(entry.kind == "file" for entry in left.values())
+    result = {
+        "source": str(src),
+        "destination": str(dst),
+        "source_files": files,
+        "counts": counts,
+        "issues": issues,
+        "status": _verdict(counts, cancelled, files),
+        "cancelled": cancelled,
+        "same_volume": same_volume,
+        "finished_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    if export:
+        content = (
+            render(result, lang)
+            if export.suffix.lower() == ".html"
+            else json.dumps(result, indent=2)
+        )
+        with export.open("x", encoding="utf-8", errors="backslashreplace") as output:
+            output.write(content)
+    return result
