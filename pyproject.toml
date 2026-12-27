@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spaceproof"
-version = "0.1.0"
+version = "0.1.1"
 description = "Read-only folder copy verification with plain-language reports and resumable checks"
 readme = "README.md"
 requires-python = ">=3.12"

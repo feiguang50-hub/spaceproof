@@ -32,6 +32,7 @@ LABELS = {
         "path": "Relative path",
         "why": "What to check",
         "clean": "No path differences recorded.",
+        "partial": "Comparison incomplete. Run a fresh check before relying on these results.",
         "guidance": "Check the paths and copy missing or damaged items separately. Then run a fresh comparison.",
         "issue": "Finding",
     },
@@ -64,6 +65,7 @@ LABELS = {
         "path": "相对路径",
         "why": "核查说明",
         "clean": "没有记录到路径差异。",
+        "partial": "核对未完成，当前结果不能确认副本完整。请重新核对。",
         "guidance": "先核对路径，单独补拷缺失或损坏的文件，再关闭续验并完整核对。",
         "issue": "结果",
     },
@@ -78,6 +80,7 @@ def explain(
     destination_bytes=0,
     offset=None,
     shared=False,
+    unsafe_name=False,
     side=None,
     candidate="",
 ):
@@ -134,6 +137,12 @@ def explain(
             "链接、特殊文件、脱机文件、重解析点或挂载的其他设备，未读取。",
         ),
     }[kind][int(zh)]
+    if unsafe_name:
+        text = (
+            "Windows 可能打开另一个同名文件。请检查末尾的点、空格或保留名称。"
+            if zh
+            else "Windows may open a different file. Check for trailing dots, spaces or reserved names."
+        )
     if kind in {"truncated", "larger", "changed"}:
         text += (
             f" 原件 {source_bytes:,} 字节，副本 {destination_bytes:,} 字节。"
@@ -143,6 +152,12 @@ def explain(
     if side:
         text = LABELS[lang][side] + " · " + text
     return text
+
+
+def describe(item, lang):
+    """Rebuild a finding in the current UI language from its recorded facts."""
+    fields = {k: v for k, v in item.items() if k not in {"path", "kind", "detail"}}
+    return explain(lang, item["kind"], **fields)
 
 
 def notes(result, lang):
@@ -165,6 +180,35 @@ def notes(result, lang):
 def visible(text):
     """Show unusual filenames without allowing terminal or bidi control sequences."""
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+
+def error_message(exc, lang):
+    text = visible(str(exc))
+    if lang != "zh":
+        return text
+    if isinstance(exc, FileExistsError):
+        path = exc.filename or text.partition(": ")[2]
+        return f"文件已存在，请另选一个新文件名。\n{visible(str(path))}"
+    if isinstance(exc, FileNotFoundError):
+        return f"找不到指定的文件或文件夹。\n{visible(str(exc.filename))}"
+    if isinstance(exc, PermissionError):
+        return f"没有读写权限，请检查文件夹和文件权限。\n{visible(str(exc.filename))}"
+    if isinstance(exc, ValueError):
+        message, _, path = text.partition(": ")
+        reason = {
+            "Ambiguous or reserved Windows path": "Windows 路径含保留名称或末尾的点、空格。",
+            "Choose separate, non-nested folders.": "请选择两个不同且互不嵌套的文件夹。",
+            "Expected a regular directory, not a link or special file": "请选择普通文件夹。",
+            "Choose an existing directory outside both trees": "请将文件保存在两个核对目录之外。",
+            "Use .html or .json for the report.": "报告文件名应以 .html 或 .json 结尾。",
+            "Choose a separate .jsonl checkpoint file.": "请选择新的 .jsonl 进度文件。",
+            "Expected a checkpoint file": "请选择普通进度文件。",
+            "Checkpoint does not belong to this pair of folders.": "这份进度与所选文件夹不符。",
+            "Malformed checkpoint record.": "进度文件格式有误，请检查是否损坏。",
+        }.get(message)
+        if reason:
+            return reason + ("\n" + path if path else "")
+    return text
 
 
 def render(result, lang):
@@ -192,14 +236,14 @@ def render(result, lang):
     warnings = "".join(f"<li>{n}</li>" for n in notes(result, lang))
     rows = "".join(
         f"<tr><td><bdi>{safe(row['path'])}</bdi></td><td>{words[row['kind']]}</td>"
-        f"<td>{safe(row['detail'])}</td></tr>"
+        f"<td>{safe(describe(row, lang))}</td></tr>"
         for row in result["issues"]
     )
     findings = (
         f"<table><thead><tr><th>{words['path']}</th><th>{words['issue']}</th>"
         f"<th>{words['why']}</th></tr></thead><tbody>{rows}</tbody></table>"
         if rows
-        else f"<p>{words['clean']}</p>"
+        else f"<p>{words['partial' if status == 'incomplete' else 'clean']}</p>"
     )
     return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

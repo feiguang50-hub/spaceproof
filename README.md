@@ -11,8 +11,10 @@ SpaceProof runs locally. It never copies, repairs or deletes your files. **Keep 
 ## Check a copy
 
 1. Finish the transfer and pause sync or other changes. On Windows, open **SpaceProof.exe**. For macOS or Linux, see the Python instructions below.
-2. Select the two corresponding folders, for example `E:\DCIM` and `F:\Trip\DCIM`. Leave **Resume from** empty for a full comparison.
-3. Optionally choose a **new** HTML report outside both folders. Start the check. Open the report in a browser to see every finding, even offline.
+2. Select the two corresponding folders, for example `E:\DCIM` and `F:\Trip\DCIM`. Select **Compare files**. The default check reads every regular file pair.
+3. Check the totals for each finding. The desktop preview lists up to 500 findings, prioritizing content differences and conflicts over extra files. Choose **Save report…** to get the complete list without another scan. Save the new HTML file outside both folders and open it offline in a browser.
+
+For a long transfer, enable **Report and progress options** before starting. Choose a new progress file and optionally a report. The window lists saved paths after the check, including when you stop early. Those output fields then clear so you can retry without overwriting files. To reuse matches, enable the options and select the saved progress file under **Resume from**.
 
 A **shorter copy** means the entire shorter file matched the beginning of the original. A transfer may have stopped early. **Content differs** includes the first differing byte offset, starting at zero. Neither result establishes which version you want to keep. Check the originals before copying anything again.
 
@@ -51,6 +53,7 @@ spaceproof "Originals" "Copy" --json --report full.json
 - Compares exact relative paths, including empty directories. A case or Unicode spelling hint is only a lead. It never certifies renamed files. Identified hard links to originals are flagged.
 - Reads file data in 1 MiB blocks. Memory for inventories and issues grows with the number of paths. A full match reads the entire data set on both sides.
 - Skips links, special files, Windows reparse points and offline entries, and detected crossings to other devices. Use separate, non-nested folders on trusted, stable storage. Online storage may download data when read.
+- On Windows, a trailing dot, trailing space or reserved name can cause the system to open a different file. SpaceProof skips these entries and marks the check incomplete. Inspect them on a system that preserves the exact names before relying on the copy.
 - Checks file identity and timestamps during reads and rescans both folders. This cannot provide an atomic snapshot or guarantee detection of concurrent edits, faulty hardware or cached reads. A device ID cannot establish physical independence.
 - Does not validate the original media, permissions, timestamps across copies, extended attributes, resource forks or alternate data streams. A positive result alone is never a reason to erase a drive.
 

@@ -7,7 +7,7 @@ import sys
 import threading
 
 from . import __version__, verify
-from .report import LABELS, notes, visible
+from .report import LABELS, error_message, notes, visible
 
 
 def main(argv=None):
@@ -71,7 +71,7 @@ def main(argv=None):
             progress=progress,
         )
     except (ValueError, OSError, RuntimeError) as error:
-        message = visible(str(error))
+        message = error_message(error, args.lang)
         if args.json:
             print(json.dumps({"status": "incomplete", "error": message}))
         else:

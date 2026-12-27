@@ -4,10 +4,11 @@ import locale
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from spaceproof import verify
-from spaceproof.report import LABELS, explain, visible
+from spaceproof.engine import save_report
+from spaceproof.report import LABELS, describe, error_message, visible
 
 INK = "#162d40"
 MUTED = "#466175"
@@ -20,17 +21,18 @@ class Window:
         self.root = root
         self.zh = (locale.getlocale()[0] or "").lower().startswith(("zh", "chinese"))
         root.title("SpaceProof")
-        root.geometry("810x650")
-        root.minsize(680, 570)
+        root.geometry(f"820x{min(640, root.winfo_screenheight() - 88)}")
         root.configure(bg=BG)
         self.paths = [tk.StringVar() for _ in range(5)]
+        self.options = tk.BooleanVar(value=False)
         self.events = queue.SimpleQueue()
         self.stop = threading.Event()
         self.running = self.closing = False
         self.latest = None
         self.last_report = None
+        self.written = []
         self.render()
-        for field in self.paths:
+        for field in self.paths[:2]:
             field.trace_add("write", self.reset_result)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -38,6 +40,8 @@ class Window:
         if self.running:
             return
         self.last_report = None
+        self.written.clear()
+        self.save_button.configure(state="disabled")
         self.progress["value"] = 0
         self.status.configure(text=self.t("Ready to compare", "等待核对"), fg=TEAL)
         self.show(self.t("Keep an independent backup.", "请保留独立备份。"))
@@ -78,6 +82,7 @@ class Window:
         card = tk.Frame(frame, bg="white", padx=14, pady=8)
         card.pack(fill="x")
         card.columnconfigure(1, weight=1)
+        self.optional = []
         titles = [
             t("Original folder", "原文件夹"),
             t("Copied folder", "复制到的文件夹"),
@@ -88,19 +93,31 @@ class Window:
         self.controls = [self.language]
         for n, title in enumerate(titles):
             if n == 2:
-                self.label(
+                options = tk.Checkbutton(
+                    card,
+                    text=t("Report and progress options", "自动保存报告与断点续验选项"),
+                    bg="white",
+                    fg=TEAL,
+                    activebackground="white",
+                    variable=self.options,
+                    command=self.toggle_options,
+                )
+                options.grid(row=2, column=0, columnspan=3, sticky="w", pady=3)
+                self.controls.append(options)
+                hint = self.label(
                     card,
                     t(
-                        "OPTIONAL   /   Save to new files outside both folders",
-                        "选填   /   请将新文件保存在两个文件夹之外",
+                        "Save to new files outside both folders.",
+                        "请将新文件保存在两个文件夹之外。",
                     ),
                     9,
                     MUTED,
-                ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 2))
-            row = n + int(n >= 2)
-            self.label(card, title, 10, INK, n < 2).grid(
-                row=row, column=0, sticky="w", padx=(0, 12)
-            )
+                )
+                hint.grid(row=3, column=0, columnspan=3, sticky="w")
+                self.optional.append(hint)
+            row = n + (2 if n >= 2 else 0)
+            label = self.label(card, title, 10, INK, n < 2)
+            label.grid(row=row, column=0, sticky="w", padx=(0, 12))
             entry = ttk.Entry(card, textvariable=self.paths[n], font=("Segoe UI", 10))
             entry.grid(row=row, column=1, sticky="ew", ipady=3, pady=4)
             pick = ttk.Button(
@@ -108,6 +125,8 @@ class Window:
             )
             pick.grid(row=row, column=2, padx=(8, 0))
             self.controls.extend([pick, entry])
+            if n >= 2:
+                self.optional.extend([label, pick, entry])
         bar = tk.Frame(frame, bg=BG)
         bar.pack(fill="x", pady=(14, 8))
         self.start_button = tk.Button(
@@ -128,6 +147,13 @@ class Window:
             bar, text=t("Stop", "停止"), command=self.stop.set, state="disabled"
         )
         self.cancel.pack(side="left", padx=8)
+        self.save_button = ttk.Button(
+            bar,
+            text=t("Save report…", "另存报告…"),
+            command=self.save,
+            state="disabled",
+        )
+        self.save_button.pack(side="left")
         self.progress = ttk.Progressbar(bar)
         self.progress.pack(side="right", fill="x", expand=True, padx=(8, 0))
         self.status = self.label(
@@ -139,7 +165,8 @@ class Window:
             bg="white",
             fg=INK,
             font=("Segoe UI", 10),
-            height=5,
+            height=8,
+            width=1,
             relief="flat",
             padx=10,
             pady=8,
@@ -150,6 +177,8 @@ class Window:
         scroll.pack(side="right", fill="y", pady=(6, 0))
         self.details.configure(yscrollcommand=scroll.set)
         self.details.pack(fill="both", expand=True, pady=(6, 0))
+        self.details.tag_configure("totals", foreground="#983217", spacing3=6)
+        self.details.tag_configure("path", foreground=TEAL)
         self.show(
             t(
                 "A match checks regular file content only. Keep an independent backup.",
@@ -158,6 +187,30 @@ class Window:
         )
         if self.last_report:
             self.summary(self.last_report)
+        self.toggle_options()
+
+    def toggle_options(self):
+        for widget in self.optional:
+            if self.options.get():
+                widget.grid()
+            else:
+                widget.grid_remove()
+        # Size from measured widgets, particularly at 150–200% Windows scaling.
+        root = self.root
+        root.update_idletasks()
+        width = min(max(680, root.winfo_reqwidth()), root.winfo_screenwidth() - 32)
+        height = root.winfo_reqheight() - self.details.winfo_reqheight() // 2
+        root.minsize(width, min(height, root.winfo_screenheight() - 88))
+        if root.winfo_width() < width or root.winfo_height() < max(560, height):
+            w = max(root.winfo_width(), 820, width)
+            h = max(root.winfo_height(), 560, root.winfo_reqheight())
+            w = min(w, root.winfo_screenwidth() - 32)
+            h = min(h, root.winfo_screenheight() - 88)
+            root.geometry(f"{w}x{h}")
+            if root.winfo_y() + h > root.winfo_screenheight() - 48:
+                root.geometry(
+                    f"+{max(0, root.winfo_x())}+{root.winfo_screenheight() - h - 88}"
+                )
 
     def switch(self):
         self.zh = not self.zh
@@ -180,13 +233,35 @@ class Window:
         self.details.configure(state="normal")
         self.details.delete("1.0", "end")
         self.details.insert("end", text)
+        self.details.yview_moveto(0)
         self.details.configure(state="disabled")
+
+    def save(self):
+        if not self.last_report or self.running:
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".html", filetypes=[("HTML", "*.html")]
+        )
+        if not path:
+            return
+        lang = self.t("en", "zh")
+        try:
+            save_report(self.last_report, path, lang)
+        except (ValueError, OSError, RuntimeError) as exc:
+            messagebox.showerror(
+                self.t("Could not save", "保存失败"), error_message(exc, lang)
+            )
+            return
+        self.written.append(path)
+        self.summary(self.last_report)
 
     def start(self):
         src, dst, report, checkpoint, resume = [p.get() for p in self.paths]
         if self.running:
             return
         self.last_report = None
+        self.save_button.configure(state="disabled")
+        self.written.clear()
         self.progress["value"] = 0
         if not src or not dst:
             self.status.configure(
@@ -194,6 +269,8 @@ class Window:
             )
             self.show("")
             return
+        if not self.options.get():
+            report = checkpoint = resume = ""
         self.stop.clear()
         self.running = True
         self.latest = None
@@ -215,7 +292,7 @@ class Window:
             try:
                 self.events.put((verify(src, dst, **opts), None))
             except Exception as exc:
-                self.events.put((None, str(exc)))
+                self.events.put((None, error_message(exc, opts["lang"])))
 
         threading.Thread(target=work, daemon=True).start()
         self.root.after(80, self.tick)
@@ -234,9 +311,10 @@ class Window:
                     "compare": self.t("Comparing", "核对中"),
                     "rescan": self.t("Rechecking", "复查中"),
                 }.get(p["phase"], "")
-                self.status.configure(text=f"{phase}   {p['done']} / {p['total']}")
+                count = f"   {p['done']:,} / {p['total']:,}" if p["total"] else "…"
+                self.status.configure(text=phase + count)
                 self.progress["value"] = 100 * p["done"] / max(p["total"], 1)
-                self.show(p["path"])
+                self.show(visible(p["path"]))
             if self.stop.is_set():
                 self.status.configure(text=self.t("Stopping…", "正在停止…"))
             self.root.after(100, self.tick)
@@ -254,6 +332,11 @@ class Window:
             )
             self.show(error)
             return
+        if self.options.get():
+            for field in self.paths[2:4]:
+                if field.get():
+                    self.written.append(field.get())
+                    field.set("")
         self.last_report = result
         self.summary(result)
 
@@ -269,48 +352,60 @@ class Window:
         if result.get("cancelled"):
             title = t("Stopped", "已停止")
         count = result["counts"]
-        title += f"    {t('Matched', '一致')} {count.get('matched', 0)} / {result['source_files']}"
-        title += f"    {t('Reused', '沿用旧结果')} {count.get('resumed', 0)}"
+        title += f"    {t('Matched', '本次读取一致')} {count['matched']:,}"
+        if state != "incomplete":
+            title += f" / {result['source_files']:,}"
+        if count["resumed"]:
+            title += f"    {t('Reused', '沿用旧结果')} {count['resumed']:,}"
         self.status.configure(text=title, fg=TEAL if state == "verified" else "#983217")
+        self.save_button.configure(state="normal")
         self.progress["value"] = 100 if state != "incomplete" else 0
-        lines = [
-            t(
-                "Keep an independent backup. Only regular file contents are compared.",
-                "请保留独立备份。本次仅核对普通文件内容。",
-            )
-        ]
-        if result.get("same_volume"):
-            lines.append(
-                t(
-                    "Both folders appear to be on the same volume.",
-                    "两个文件夹可能位于同一卷。",
-                )
-            )
-        if count.get("resumed"):
-            lines.append(
-                t(
-                    "Reused files were not reread. Run without resume to verify all contents.",
-                    "沿用旧结果的文件未重新读取。清空旧进度路径再运行可全量核对。",
-                )
-            )
         lang = t("en", "zh")
-        for item in result["issues"][:500]:
-            kind = item["kind"]
-            fields = {
-                k: v for k, v in item.items() if k not in {"path", "kind", "detail"}
-            }
-            detail = explain(lang, kind, **fields)
-            lines.append(
-                f"{LABELS[lang][kind]}    {visible(item['path'])}    {visible(detail)}"
+        words = LABELS[lang]
+        lines = []
+        if result["cancelled"]:
+            lines.append(words["cancel"])
+        elif not result["source_files"]:
+            lines.append(words["empty"])
+        if result["issues"]:
+            totals = "    ".join(
+                f"{words[kind]} {count[kind]:,}"
+                for kind in dict.fromkeys(row["kind"] for row in result["issues"])
             )
-        if len(result["issues"]) > 500:
+            lines.append(totals)
+            if len(result["issues"]) > 500:
+                lines.append(
+                    t(
+                        "Showing the first 500 findings. Save a report for the full list.",
+                        "仅显示前 500 项。点击“另存报告”查看完整清单，无需重新核对。",
+                    )
+                )
+        for path in self.written:
+            lines.append(t("Saved", "已保存") + "   " + visible(path))
+        if result["cancelled"] and any(
+            p.lower().endswith(".jsonl") for p in self.written
+        ):
             lines.append(
                 t(
-                    "Only the first 500 issues shown. Use HTML for all issues.",
-                    "仅显示前 500 项。可使用 HTML 报告查看完整结果。",
+                    "Choose the saved progress file under Resume from to reuse completed matches.",
+                    "在“读取旧进度”选择刚保存的进度文件，可沿用已核对一致的结果。",
                 )
             )
+        if count["resumed"]:
+            lines.append(words["reuse"])
+        if result.get("same_volume"):
+            lines.append(words["same"])
+        lines.append(words["safety"])
         self.show("\n".join(lines))
+        self.details.configure(state="normal")
+        if result["issues"]:
+            row = 2 if result["cancelled"] or not result["source_files"] else 1
+            self.details.tag_add("totals", f"{row}.0", f"{row}.end")
+        for item in result["issues"][:500]:
+            self.details.insert("end", f"\n\n{words[item['kind']]}    ")
+            self.details.insert("end", visible(item["path"]), "path")
+            self.details.insert("end", "\n" + visible(describe(item, lang)))
+        self.details.configure(state="disabled")
 
     def close(self):
         if self.running:

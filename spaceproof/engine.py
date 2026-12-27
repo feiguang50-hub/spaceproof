@@ -1,6 +1,7 @@
 """A positive verdict requires a fresh full read and two consistent inventories."""
 
 import json
+import ntpath
 import os
 import stat
 import time
@@ -8,7 +9,7 @@ import unicodedata
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
 from .report import explain, render
@@ -46,6 +47,28 @@ class _Unstable(Exception):
     pass
 
 
+def _unsafe_name(name):
+    """Check one component *before* Win32 can open a different entry."""
+    if ":" in name:
+        return True
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(name)
+    # Python 3.12 has the device test but lacks isreserved's character checks.
+    return (
+        name.endswith((" ", "."))
+        or any(c in '*?"<>|' or ord(c) < 32 for c in name)
+        or PureWindowsPath(name).is_reserved()
+    )
+
+
+def _validate_path(path):
+    if os.name == "nt":
+        for part in path.parts:
+            if part not in (path.anchor, "..") and _unsafe_name(part):
+                raise ValueError(f"Ambiguous or reserved Windows path: {path!s}")
+    return path
+
+
 def _entry(st):
     flags = getattr(st, "st_file_attributes", 0)
     if flags & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE):
@@ -65,12 +88,12 @@ def _entry(st):
 def _root(path):
     if not os.fspath(path):
         raise ValueError("Choose a directory.")
-    path = Path(path)
+    path = _validate_path(Path(path))
     if _entry(path.lstat()).kind != "directory":
         raise ValueError(
             f"Expected a regular directory, not a link or special file: {path}"
         )
-    return path.resolve(strict=True)
+    return _validate_path(path.resolve(strict=True))
 
 
 def _inside(path, root):
@@ -83,10 +106,10 @@ def _inside(path, root):
 
 
 def _external(path, roots, *, previous=False):
-    path = Path(path)
-    if not path.name or (os.name == "nt" and ":" in path.name):
+    path = _validate_path(Path(path))
+    if not path.name:
         raise ValueError(f"Invalid output filename: {path}")
-    parent = path.parent.resolve(strict=True)
+    parent = _validate_path(path.parent.resolve(strict=True))
     if not parent.is_dir() or any(_inside(parent, root) for root in roots):
         raise ValueError(f"Choose an existing directory outside both trees: {path}")
     target = parent / path.name
@@ -137,8 +160,13 @@ def _inventory(root, stop, notify):
                 for child in children:
                     stop()
                     name = child.name if key == "." else key + "/" + child.name
-                    obj = Path(child.path)
                     notify(name)
+                    # Win32 can normalize "IMG.jpg." to "IMG.jpg", so even
+                    # lstat and fstat may agree while inspecting the wrong file.
+                    if os.name == "nt" and _unsafe_name(child.name):
+                        errors[name] = "unsafe_name"
+                        continue
+                    obj = Path(child.path)
                     try:
                         item = _entry(obj.lstat())
                         entries[name] = item
@@ -225,6 +253,38 @@ def _verdict(counts, cancelled, files):
     return "verified"
 
 
+def _report_path(path, roots):
+    target = _external(path, roots)
+    if target.suffix.lower() not in (".html", ".json"):
+        raise ValueError("Use .html or .json for the report.")
+    return target
+
+
+def _write_report(result, path, lang):
+    content = (
+        render(result, lang)
+        if path.suffix.lower() == ".html"
+        else json.dumps(result, indent=2)
+    )
+    with path.open("x", encoding="utf-8", errors="backslashreplace") as output:
+        output.write(content)
+
+
+def save_report(result, path, lang="en"):
+    """Save a completed check without reading the files again."""
+    roots = _root(result["source"]), _root(result["destination"])
+    _write_report(result, _report_path(path, roots), lang)
+
+
+def _priority(issue):
+    # Keep the limited desktop and CLI previews useful in a large shared
+    # destination. Preserve scan order within each group.
+    kind = issue["kind"]
+    if kind in ("changed", "truncated", "larger", "conflict"):
+        return 0
+    return {"missing": 2, "extra": 3}.get(kind, 1)
+
+
 def verify(
     source,
     destination,
@@ -242,10 +302,8 @@ def verify(
     src, dst = roots = _root(source), _root(destination)
     if _inside(src, dst) or _inside(dst, src):
         raise ValueError("Choose separate, non-nested folders.")
-    export = _external(report, roots) if report is not None else None
+    export = _report_path(report, roots) if report is not None else None
     state = _external(checkpoint, roots) if checkpoint is not None else None
-    if export and export.suffix.lower() not in (".html", ".json"):
-        raise ValueError("Use .html or .json for the report.")
     if state and (state.suffix.lower() != ".jsonl" or state == export):
         raise ValueError("Choose a separate .jsonl checkpoint file.")
     header = {"spaceproof": 1, "source": str(src), "destination": str(dst)}
@@ -291,7 +349,10 @@ def verify(
             blocked = set(e1) | set(e2)
             for side, errors in (("source", e1), ("destination", e2)):
                 for path, kind in sorted(errors.items()):
-                    issue(path, kind, side=side)
+                    if kind == "unsafe_name":
+                        issue(path, "skipped", side=side, unsafe_name=True)
+                    else:
+                        issue(path, kind, side=side)
             alternatives = _names(right, left)
             original_ids = (
                 {
@@ -375,6 +436,7 @@ def verify(
         except _Stopped:
             cancelled = True
     files = sum(entry.kind == "file" for entry in left.values())
+    issues.sort(key=_priority)
     result = {
         "source": str(src),
         "destination": str(dst),
@@ -387,11 +449,5 @@ def verify(
         "finished_utc": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     if export:
-        content = (
-            render(result, lang)
-            if export.suffix.lower() == ".html"
-            else json.dumps(result, indent=2)
-        )
-        with export.open("x", encoding="utf-8", errors="backslashreplace") as output:
-            output.write(content)
+        _write_report(result, export, lang)
     return result

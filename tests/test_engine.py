@@ -89,6 +89,77 @@ class Verification(unittest.TestCase):
         (self.b / "extra").touch()
         self.assertEqual(self.check("review")["counts"]["extra"], 1)
 
+    def test_important_findings_precede_extra_paths(self):
+        for i in range(501):
+            (self.b / f"DSCF_{i:04}.jpg").touch()
+        self.pair("ZZZ_RAW_1.NEF", b"X", b"Y")
+        result = self.check("different")
+        self.assertEqual(result["counts"]["extra"], 501)
+        self.assertEqual(result["counts"]["changed"], 1)
+        self.assertEqual(result["issues"][0]["path"], "ZZZ_RAW_1.NEF")
+        output = self.folder / "result.html"
+        with patch.object(engine, "_compare", side_effect=AssertionError):
+            engine.save_report(result, output, "zh")
+        document = output.read_text(encoding="utf-8")
+        self.assertIn("首处差异", document)
+        self.assertIn("DSCF_0500.jpg", document)
+        with self.assertRaises(FileExistsError):
+            engine.save_report(result, output)
+        with self.assertRaises(ValueError):
+            engine.save_report(result, self.a / "unsafe.html")
+
+    def test_cancelled_report_does_not_suggest_a_clean_check(self):
+        self.pair()
+        event = threading.Event()
+        event.set()
+        output = self.folder / "interrupted.html"
+        result = self.check("incomplete", cancel=event, report=output)
+        self.assertTrue(result["cancelled"])
+        document = output.read_text(encoding="utf-8")
+        self.assertIn("Stopped early", document)
+        self.assertNotIn("No path differences", document)
+
+    def test_ambiguous_windows_names(self):
+        for name in ("IMG.jpg.", "IMG.jpg ", "NUL", "COM1.txt", "prn.foo", "a:b"):
+            with self.subTest(name=name):
+                self.assertTrue(engine._unsafe_name(name))
+        for name in (".git", "photo 2.jpg", "company", "prn-backup"):
+            self.assertFalse(engine._unsafe_name(name))
+
+    @unittest.skipUnless(os.name == "nt", "Win32 alias handling")
+    def test_reserved_root_and_output_paths_are_rejected(self):
+        self.pair()
+        with self.assertRaises(ValueError):
+            verify(str(self.a) + ".", self.b)
+        with self.assertRaises(ValueError):
+            self.check("verified", report=self.folder / "NUL.html")
+
+    @unittest.skipUnless(os.name == "nt", "NTFS raw filenames")
+    def test_trailing_dot_and_space_cannot_match_a_neighbor(self):
+        self.pair("IMG.jpg", b"XY", b"XY")
+        for suffix in (".", " "):
+            for root, value in ((self.a, b"1234"), (self.b, b"9876")):
+                raw = "\\\\?\\" + str(root / "IMG.jpg") + suffix
+                try:
+                    with open(raw, "xb") as fp:
+                        self.addCleanup(os.unlink, raw)
+                        fp.write(value)
+                except OSError as exc:
+                    self.skipTest(f"Cannot create raw NTFS names: {exc}")
+        result = self.check("incomplete")
+        self.assertEqual(result["counts"]["matched"], 1)
+        self.assertEqual(result["counts"]["skipped"], 4)
+        self.assertTrue(all(issue["unsafe_name"] for issue in result["issues"]))
+        self.assertEqual(
+            {issue["path"] for issue in result["issues"]}, {"IMG.jpg.", "IMG.jpg "}
+        )
+
+    @unittest.skipIf(os.name == "nt", "Valid POSIX filenames")
+    def test_posix_names_are_still_byte_compared(self):
+        self.pair("IMG.jpg", b"XY", b"XY")
+        self.pair("IMG.jpg.", b"1234", b"9876")
+        self.assertEqual(self.check("different")["counts"]["changed"], 1)
+
     def test_directory_file_conflict(self):
         (self.a / "foo").mkdir()
         (self.b / "foo").touch()
