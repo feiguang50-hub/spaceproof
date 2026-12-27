@@ -9,7 +9,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Two consecutive arm64 runner requests expired before tests could start.
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
         python: ["3.12", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
