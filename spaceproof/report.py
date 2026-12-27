@@ -211,6 +211,48 @@ def error_message(exc, lang):
     return text
 
 
+_STYLE = """
+*{box-sizing:border-box}
+body{margin:0 auto;padding:28px clamp(16px,4vw,48px);max-width:1090px;color:#19273c;
+  font:15px/1.5 system-ui,'Microsoft YaHei UI',sans-serif;font-variant-numeric:tabular-nums}
+header,section,header b{display:flex;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between;border-bottom:2px solid #225ebc;gap:8px;padding-bottom:14px}
+header b{font-size:20px;gap:8px;letter-spacing:-.6px}
+time,dt,footer{color:#52647a;font-size:14px}
+h1{font-size:clamp(24px,3.1vw,32px);letter-spacing:-.6px;margin:20px 0 12px;line-height:1.25}
+dl{display:grid;grid-template-columns:auto 1fr;gap:4px 18px;margin:16px 0}
+dd{margin:0}dd,bdi{overflow-wrap:anywhere;white-space:pre-wrap;font:14px/1.5 Consolas,monospace}
+section{border-block:1px solid #cad6e6;padding:12px 0;gap:6px 24px}
+section span{color:#43566e;font-size:14px}
+section strong{font-size:18px;color:#15283f;margin-right:5px}
+h2{font-size:19px;margin:20px 0 8px}
+table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
+th,td{padding:10px 12px;text-align:left;overflow-wrap:anywhere;vertical-align:top;border-bottom:1px solid #d5dfea}
+th{background:#eef3fb;color:#385270;font-weight:600;position:sticky;top:0}
+th:first-child{width:30%}th:nth-child(2){width:21%}td:nth-child(2){font-weight:600}
+tr{break-inside:avoid}tbody tr:hover{background:#f4f8ff}
+footer{margin-top:20px}footer p{margin:5px 0}footer p:first-child{color:#263b54;font-weight:600}
+@media screen and (max-width:720px){
+  header,section{gap:4px 16px}body{padding-top:16px}
+  dl{display:block}dd{margin:2px 0 8px}table,tbody,td{display:block}thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  tr{display:flex;flex-direction:column;gap:4px;border-top:1px solid #c2cee1;padding:11px 0}
+  td{border:0;padding:0}td:nth-child(2){order:-1;color:#354e72}
+}
+@media print{
+  @page{margin:14mm}
+  body{padding:0;font-size:10pt}th{position:static}td,th{padding:5pt}
+  table,bdi,dd,time,footer,section span{font-size:9pt}h1{font-size:17pt}h2{break-after:avoid}
+}
+"""
+
+_MARK = """<svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true">
+<path d="M3 12Q3 6 10 6H25L33 14H54Q61 14 61 21V49Q61 56 54 56H10Q3 56 3 49Z" fill="#173d8f"/>
+<path d="M5 17H59V49Q59 54 54 54H10Q5 54 5 49Z" fill="#accdfd"/>
+<rect x="2" y="21" width="60" height="38" rx="7" fill="#2462c8"/>
+<path d="m20 39 8 8 16-17" stroke="white" fill="none" stroke-width="5.5" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>"""
+
+
 def render(result, lang):
     words = LABELS[lang]
     status = result["status"]
@@ -218,49 +260,35 @@ def render(result, lang):
     def safe(s):
         return escape(visible(s))
 
-    accent = {
-        "verified": "#08604a",
-        "review": "#775114",
-        "incomplete": "#923923",
-        "different": "#923923",
-    }[status]
+    accent = {"verified": "#146047", "review": "#805114"}.get(status, "#9e391d")
     totals = [(words["files"], result["source_files"])]
     totals.extend(
-        (words[k], n)
-        for k, n in result["counts"].items()
-        if n or k in ("matched", "resumed")
+        (words[k], n) for k, n in result["counts"].items() if n or k == "matched"
     )
     numbers = "".join(
-        f"<div><strong>{value:,}</strong>{label}</div>" for label, value in totals
+        f"<span><strong>{value:,}</strong>{label}</span>" for label, value in totals
     )
-    warnings = "".join(f"<li>{n}</li>" for n in notes(result, lang))
+    warnings = "".join(f"<p>{safe(n)}</p>" for n in notes(result, lang))
     rows = "".join(
         f"<tr><td><bdi>{safe(row['path'])}</bdi></td><td>{words[row['kind']]}</td>"
         f"<td>{safe(describe(row, lang))}</td></tr>"
         for row in result["issues"]
     )
     findings = (
+        f"<h2>{words['table']} ({len(result['issues']):,})</h2>"
         f"<table><thead><tr><th>{words['path']}</th><th>{words['issue']}</th>"
         f"<th>{words['why']}</th></tr></thead><tbody>{rows}</tbody></table>"
         if rows
         else f"<p>{words['partial' if status == 'incomplete' else 'clean']}</p>"
     )
+    stamp = safe(result["finished_utc"])
+    when = stamp.replace("T", " ").replace("+00:00", " UTC")
     return f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>SpaceProof · {words[status]}</title><style>
-body{{background:#f5f7f7;color:#1a2933;font:16px/1.55 system-ui,sans-serif;margin:auto;max-width:1040px;padding:4vw}}
-header{{border-bottom:1px solid #c5d1d4;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}}
-time{{font-size:14px}}h1{{font-size:clamp(24px,4vw,34px);line-height:1.2;color:{accent}}}
-section{{display:grid;gap:1px;background:#c5d1d4;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));border:1px solid #c5d1d4}}
-section div{{padding:14px;background:white;font-size:14px}}strong{{display:block;font-size:25px}}
-h2{{font-size:20px;margin-top:30px}}table{{background:white;border-collapse:collapse;width:100%;font-size:14px}}
-td,th{{padding:12px 9px;vertical-align:top;text-align:left;border-bottom:1px solid #cad6d6;overflow-wrap:anywhere}}
-th{{background:#153a48;color:white}}td:first-child{{width:35%;font-family:monospace}}td:nth-child(2){{width:18%;font-weight:bold}}
-ul{{padding-left:21px}}code,bdi{{overflow-wrap:anywhere;white-space:pre-wrap}}tr{{break-inside:avoid}}
-@media print{{body{{padding:0;font-size:12px}}th{{color:#153a48}}}}
-</style></head><body><header><b>SpaceProof</b><time>{result["finished_utc"]}</time></header>
-<h1>{words[status]}</h1>
-<p>{words["source"]} · <code>{safe(result["source"])}</code><br>
-{words["destination"]} · <code>{safe(result["destination"])}</code></p>
-<section>{numbers}</section><ul>{warnings}</ul><h2>{words["table"]}</h2>{findings}</body></html>"""
+<title>SpaceProof · {words[status]}</title><style>{_STYLE}</style></head><body>
+<header><b>{_MARK}SpaceProof</b><time datetime="{stamp}">{when}</time></header>
+<main><h1 style="color:{accent}">{words[status]}</h1>
+<dl><dt>{words["source"]}</dt><dd dir="auto">{safe(result["source"])}</dd>
+<dt>{words["destination"]}</dt><dd dir="auto">{safe(result["destination"])}</dd></dl>
+<section>{numbers}</section>{findings}</main><footer>{warnings}</footer></body></html>"""

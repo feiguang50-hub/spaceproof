@@ -14,6 +14,9 @@ from typing import NamedTuple
 
 from .report import explain, render
 
+if os.name == "nt":
+    from . import _winchange
+
 CHUNK = 1024 * 1024
 KINDS = (
     "matched",
@@ -69,7 +72,7 @@ def _validate_path(path):
     return path
 
 
-def _entry(st):
+def _entry(st, *, path=None, stream=None):
     flags = getattr(st, "st_file_attributes", 0)
     if flags & (stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE):
         kind = "special"
@@ -79,9 +82,14 @@ def _entry(st):
         kind = "directory"
     else:
         kind = "special"
-    # On Windows 3.13, path stat and descriptor stat may disagree on ctime
-    # (creation vs metadata change). Use birth time consistently when available.
-    stamp = getattr(st, "st_birthtime_ns", 0) if os.name == "nt" else st.st_ctime_ns
+    if os.name != "nt":
+        stamp = st.st_ctime_ns
+    elif kind == "file" and stream is not None:
+        stamp = _winchange.file_stamp(stream)
+    elif kind == "file" and path is not None:
+        stamp = _winchange.path_stamp(path)
+    else:
+        stamp = getattr(st, "st_birthtime_ns", 0)
     return Entry(kind, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, stamp)
 
 
@@ -168,7 +176,7 @@ def _inventory(root, stop, notify):
                         continue
                     obj = Path(child.path)
                     try:
-                        item = _entry(obj.lstat())
+                        item = _entry(obj.lstat(), path=obj)
                         entries[name] = item
                         if item.kind == "special" or item.device != directory.device:
                             errors[name] = "skipped"
@@ -192,14 +200,14 @@ def _first_difference(x, y):
     return low
 
 
-def _compare(left, right, old, new, stop):
+def _compare(left, right, old, new, stop, on_block=None):
     """Compare streams together. Size alone cannot establish a matching prefix."""
     with left.open("rb") as src, right.open("rb") as dst:
 
         def stable():
             if (
-                _entry(os.fstat(src.fileno())) != old
-                or _entry(os.fstat(dst.fileno())) != new
+                _entry(os.fstat(src.fileno()), stream=src) != old
+                or _entry(os.fstat(dst.fileno()), stream=dst) != new
             ):
                 raise _Unstable
 
@@ -217,6 +225,8 @@ def _compare(left, right, old, new, stop):
                 difference = offset + _first_difference(x, y)
                 break
             offset += n
+            if on_block and offset < end:
+                on_block(offset, end)
         if offset == end and old.size == new.size and (src.read(1) or dst.read(1)):
             raise _Unstable
         stable()
@@ -318,11 +328,23 @@ def verify(
     left, right = {}, {}
     same_volume = src.stat().st_dev == dst.stat().st_dev
 
-    def notify(path="", force=False):
+    def notify(path="", force=False, *, offset=0, pair_bytes=0):
         nonlocal last
         if progress and (force or time.monotonic() - last >= 0.1):
             last = time.monotonic()
-            progress({"phase": phase, "done": done, "total": total, "path": path})
+            progress(
+                {
+                    "phase": phase,
+                    "done": done,
+                    "total": total,
+                    "path": path,
+                    "offset": offset,
+                    "pair_bytes": pair_bytes,
+                }
+            )
+
+    def block_progress(offset, pair_bytes):
+        notify(name, offset=offset, pair_bytes=pair_bytes)
 
     def stop():
         if cancel is not None and cancel.is_set():
@@ -366,10 +388,10 @@ def verify(
             names = sorted((left.keys() | right.keys()) - {"."})
             phase, total = "compare", len(names)
             notify(force=True)
-            for name in names:
+            # Count completed paths, never the file that is still being read.
+            for done, name in enumerate(names):
                 stop()
                 a, b = left.get(name), right.get(name)
-                done += 1
                 notify(name)
                 if blocked and (
                     name in blocked
@@ -377,7 +399,11 @@ def verify(
                 ):
                     continue
                 if a is None:
-                    issue(name, "extra")
+                    issue(
+                        name,
+                        "extra",
+                        destination_bytes=b.size if b.kind == "file" else None,
+                    )
                 elif b is None:
                     candidates = alternatives.get(
                         (unicodedata.normalize("NFC", name).casefold(), a.size)
@@ -387,7 +413,12 @@ def verify(
                         if a.kind == "file" and candidates and len(candidates) == 1
                         else ""
                     )
-                    issue(name, "missing", candidate=hint)
+                    issue(
+                        name,
+                        "missing",
+                        candidate=hint,
+                        source_bytes=a.size if a.kind == "file" else None,
+                    )
                 elif a.kind != b.kind:
                     issue(name, "conflict")
                 elif a.kind == "file":
@@ -399,7 +430,14 @@ def verify(
                         counts["resumed"] += 1
                     else:
                         try:
-                            kind, offset = _compare(src / name, dst / name, a, b, stop)
+                            kind, offset = _compare(
+                                src / name,
+                                dst / name,
+                                a,
+                                b,
+                                stop,
+                                block_progress if progress else None,
+                            )
                         except _Unstable:
                             issue(name, "unstable")
                             continue

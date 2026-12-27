@@ -52,8 +52,14 @@ def main(argv=None):
 
     def progress(event):
         if interactive:
+            count = f"{event['done']:,} / {event['total']:,}" if event["total"] else ""
+            if event["pair_bytes"]:
+                pct = 100 * event["offset"] // event["pair_bytes"]
+                count += f"    {pct}% " + (
+                    "当前文件" if args.lang == "zh" else "of this file"
+                )
             print(
-                f"\r{event['phase']:<8} {event['done']:>8,} / {event['total']:<8,}",
+                f"\r{event['phase']:<8} {count:<48}",
                 file=sys.stderr,
                 end="",
                 flush=True,

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spaceproof"
-version = "0.1.1"
+version = "0.2.0"
 description = "Read-only folder copy verification with plain-language reports and resumable checks"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,3 +24,6 @@ spaceproof-gui = "spaceproof.gui:main"
 
 [tool.setuptools]
 packages = ["spaceproof"]
+
+[tool.setuptools.package-data]
+spaceproof = ["mark*.png"]

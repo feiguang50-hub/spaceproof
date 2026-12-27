@@ -1,11 +1,13 @@
 """Integration tests use disposable directories, never a real backup."""
 
+import itertools
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -67,6 +69,47 @@ class Verification(unittest.TestCase):
             [i["kind"] for i in issues], ["truncated", "changed", "larger"]
         )
         self.assertEqual(issues[1]["offset"], 2)
+
+    def test_live_progress_counts_completed_paths_and_bytes(self):
+        self.pair("large", b"123456789abc", b"123456789abc")
+        events = []
+        with patch.object(engine, "CHUNK", 4), patch.object(engine, "time") as clock:
+            clock.monotonic.side_effect = itertools.count()
+            self.check("verified", progress=events.append)
+        blocks = [e for e in events if e["pair_bytes"]]
+        self.assertEqual([e["offset"] for e in blocks], [4, 8])
+        for event in blocks:
+            self.assertEqual(event["phase"], "compare")
+            self.assertEqual(event["path"], "large")
+            self.assertEqual((event["done"], event["total"]), (0, 1))
+            self.assertEqual(event["pair_bytes"], 12)
+
+    def test_stop_inside_pair_cannot_resume_that_pair_as_matched(self):
+        self.pair("large", b"123456789abc", b"123456789abc")
+        stop = threading.Event()
+
+        def interrupt(event):
+            if event["offset"]:
+                stop.set()
+
+        with patch.object(engine, "CHUNK", 4), patch.object(engine, "time") as clock:
+            clock.monotonic.side_effect = itertools.count()
+            partial = self.check(
+                "incomplete", progress=interrupt, cancel=stop, checkpoint=self.state
+            )
+        self.assertTrue(partial["cancelled"])
+        self.assertEqual(partial["counts"]["matched"], 0)
+        result = self.check("verified", resume=self.state)
+        self.assertEqual(result["counts"]["resumed"], 0)
+
+    def test_show_one_sided_sizes_even_when_zero(self):
+        (self.a / "only here").touch()
+        (self.a / "empty folder").mkdir()
+        (self.b / "other").write_bytes(b"hi")
+        by_path = {i["path"]: i for i in self.check("different")["issues"]}
+        self.assertIsNone(by_path["empty folder"]["source_bytes"])
+        self.assertEqual(by_path["only here"]["source_bytes"], 0)
+        self.assertEqual(by_path["other"]["destination_bytes"], 2)
 
     def test_missing_directory_and_file(self):
         (self.a / "empty").mkdir()
@@ -195,6 +238,29 @@ class Verification(unittest.TestCase):
         self.pair()
         with patch.object(os, "scandir", side_effect=PermissionError):
             self.assertEqual(self.check("incomplete")["counts"]["unreadable"], 2)
+
+    @unittest.skipUnless(os.name == "nt", "Windows change time")
+    def test_ntfs_late_rewrite_with_restored_mtime(self):
+        self.pair()
+        copy = self.b / "one"
+        before = copy.stat()
+        initial = engine._winchange.path_stamp(copy)
+        if not initial:
+            self.skipTest("Metadata change time unavailable")
+
+        def change(event):
+            if event["phase"] == "rescan" and not event["path"]:
+                # Get past the tick that created the file.
+                time.sleep(0.03)
+                copy.write_bytes(b"other")
+                os.utime(copy, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        result = self.check("incomplete", progress=change, checkpoint=self.state)
+        self.assertEqual(result["issues"][0]["kind"], "unstable")
+        self.assertEqual(result["issues"][0]["side"], "destination")
+        self.assertEqual(
+            self.check("different", resume=self.state)["counts"]["changed"], 1
+        )
 
     def test_rescan_catches_late_change(self):
         self.pair()

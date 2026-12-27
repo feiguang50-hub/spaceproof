@@ -2,21 +2,22 @@
 
 [简体中文](README.zh-CN.md) · [Windows download](https://github.com/feiguang50-hub/spaceproof/releases/latest/download/SpaceProof.exe) · [Releases](https://github.com/feiguang50-hub/spaceproof/releases)
 
-**Did every photo make it to the new drive?** Point SpaceProof at the original folder and its copy. It reads both, finds missing files, and explains what changed even when file sizes match. Use it after copying with any tool.
+SpaceProof reads an original folder and a copy side by side. It compares the bytes, reports missing paths and tells a cut-off transfer from a different file of the same size. It never copies, repairs or deletes the files it checks.
 
-SpaceProof runs locally. It never copies, repairs or deletes your files. **Keep an independent backup**, even when all contents match.
+![The SpaceProof desktop showing a photo with the same size on both drives but different contents](docs/desktop-en.png)
 
-![Example of a local SpaceProof report showing copy problems](docs/report-en.png)
+Look at `DSC_0084.NEF`. Both files are **1,445,984 bytes**. The first difference is at offset **65,536**. The next photo, `DSC_0085.JPG`, stops halfway through an otherwise matching copy. [See the offline report](docs/report-en.png) for all six findings. The screenshots use generated test files.
 
-## Check a copy
+## Check a transfer
 
-1. Finish the transfer and pause sync or other changes. On Windows, open **SpaceProof.exe**. For macOS or Linux, see the Python instructions below.
-2. Select the two corresponding folders, for example `E:\DCIM` and `F:\Trip\DCIM`. Select **Compare files**. The default check reads every regular file pair.
-3. Check the totals for each finding. The desktop preview lists up to 500 findings, prioritizing content differences and conflicts over extra files. Choose **Save report…** to get the complete list without another scan. Save the new HTML file outside both folders and open it offline in a browser.
+1. Finish copying and pause sync. On Windows, open [SpaceProof.exe](https://github.com/feiguang50-hub/spaceproof/releases/latest/download/SpaceProof.exe). On macOS or Linux, use the Python instructions below.
+2. Choose matching folders, such as `E:\DCIM` and `F:\Trip\DCIM`. You can paste a Windows **Copy as path** selection with the quotes still on. Select **Compare folders**.
+3. Filter by finding or press **Ctrl+F** to search all paths. Select a row to see the first differing byte. Select several rows and press **Ctrl+C** to copy their relative paths, one per line.
+4. **Save report…** writes all findings to a new HTML file outside both folders, even if a filter is active. Open it offline, search it in your browser, or print it.
 
-For a long transfer, enable **Report and progress options** before starting. Choose a new progress file and optionally a report. The window lists saved paths after the check, including when you stop early. Those output fields then clear so you can retry without overwriting files. To reuse matches, enable the options and select the saved progress file under **Resume from**.
+To stop and continue a long check, open **Reports and resume** before starting and choose a new progress file. **Stop** saves the matches so far. Next time, select that file under **Resume from**. To confirm the entire copy, always finish with a fresh comparison.
 
-A **shorter copy** means the entire shorter file matched the beginning of the original. A transfer may have stopped early. **Content differs** includes the first differing byte offset, starting at zero. Neither result establishes which version you want to keep. Check the originals before copying anything again.
+A difference doesn't tell you which version to keep. **Keep a separate backup** even when every file matches.
 
 ## Run from source
 
@@ -54,7 +55,7 @@ spaceproof "Originals" "Copy" --json --report full.json
 - Reads file data in 1 MiB blocks. Memory for inventories and issues grows with the number of paths. A full match reads the entire data set on both sides.
 - Skips links, special files, Windows reparse points and offline entries, and detected crossings to other devices. Use separate, non-nested folders on trusted, stable storage. Online storage may download data when read.
 - On Windows, a trailing dot, trailing space or reserved name can cause the system to open a different file. SpaceProof skips these entries and marks the check incomplete. Inspect them on a system that preserves the exact names before relying on the copy.
-- Checks file identity and timestamps during reads and rescans both folders. This cannot provide an atomic snapshot or guarantee detection of concurrent edits, faulty hardware or cached reads. A device ID cannot establish physical independence.
+- Checks file identity and timestamps during reads and rescans both folders. On Windows it also compares the metadata change time where available. Existing Windows checkpoints from 0.1 may require a fresh read. This cannot provide an atomic snapshot or guarantee detection of concurrent edits, faulty hardware or cached reads. A device ID cannot establish physical independence.
 - Does not validate the original media, permissions, timestamps across copies, extended attributes, resource forks or alternate data streams. A positive result alone is never a reason to erase a drive.
 
 ## Development
@@ -69,7 +70,7 @@ On Windows with Tkinter, build the standalone desktop app and run its silent smo
 
 ~~~powershell
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name SpaceProof desktop.py
+python -m PyInstaller --onefile --windowed --name SpaceProof --collect-data spaceproof --icon docs/spaceproof.ico desktop.py
 (Start-Process -FilePath .\dist\SpaceProof.exe -ArgumentList '--self-test' -Wait -PassThru).ExitCode
 ~~~
 

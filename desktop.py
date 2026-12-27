@@ -1,4 +1,5 @@
 """Portable Windows launcher. Run SpaceProof.exe --self-test for a silent check."""
+
 import sys
 import tempfile
 import time
@@ -13,6 +14,8 @@ def smoke_test():
     root.withdraw()
     try:
         window = Window(root)
+        if not window.mark:
+            return 1
         with tempfile.TemporaryDirectory() as folder:
             original, copy = Path(folder) / "original", Path(folder) / "copy"
             for i, path in enumerate((original, copy)):
@@ -26,6 +29,8 @@ def smoke_test():
                 root.update()
                 time.sleep(0.01)
             if not window.last_report or window.last_report["counts"]["changed"] != 1:
+                return 1
+            if len(window.findings.table.get_children()) != 1:
                 return 1
         return 0
     finally:
