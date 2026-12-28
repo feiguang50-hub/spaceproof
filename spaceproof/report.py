@@ -147,7 +147,8 @@ def explain(
         text += (
             f" 原件 {source_bytes:,} 字节，副本 {destination_bytes:,} 字节。"
             if zh
-            else f" Source {source_bytes:,} bytes, copy {destination_bytes:,} bytes."
+            else f" Source {source_bytes:,} {'byte' if source_bytes == 1 else 'bytes'}, "
+            f"copy {destination_bytes:,} {'byte' if destination_bytes == 1 else 'bytes'}."
         )
     if side:
         text = LABELS[lang][side] + " · " + text

@@ -3,4 +3,4 @@
 from .engine import verify
 
 __all__ = ["verify"]
-__version__ = "0.3.0"
+__version__ = "0.3.1"

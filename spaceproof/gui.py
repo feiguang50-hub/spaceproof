@@ -80,6 +80,8 @@ class Window:
 
     def find(self, event):
         if self.last_report and self.last_report["issues"]:
+            if self.layout_mode == "settings":
+                self.toggle_panel()
             self.findings.search.focus_set()
             self.findings.search.select_range(0, tk.END)
         return "break"
@@ -248,7 +250,14 @@ class Window:
         ).pack(side="left", padx=u(10))
         self.language = ttk.Button(head, text=t("中文", "English"), command=self.switch)
         self.language.pack(side="right")
-        form = ttk.Frame(frame)
+        self.panel_switch = ttk.Button(head, command=self.toggle_panel)
+        self.panel_save = ttk.Button(
+            head, text=t("Save report…", "另存报告…"), command=self.save
+        )
+        self.pair = ttk.Label(frame, style="Muted.TLabel", width=1)
+        self.pair.grid(row=1, column=0, sticky="ew", pady=(0, gap))
+        self.pair.grid_remove()
+        self.form = form = ttk.Frame(frame)
         form.grid(row=1, column=0, sticky="ew")
         form.columnconfigure(1, weight=1)
         self.controls = [self.language]
@@ -286,7 +295,7 @@ class Window:
         hint.grid(row=5, column=1, sticky="w")
         self.optional.append(hint)
 
-        actions = ttk.Frame(frame)
+        self.actions = actions = ttk.Frame(frame)
         actions.grid(row=2, column=0, sticky="ew", pady=gap)
         self.start_button = ttk.Button(
             actions,
@@ -380,13 +389,54 @@ class Window:
         if self.layout_mode:
             self.layout(self.layout_mode, resize=True)
 
+    def toggle_panel(self):
+        if self.layout_mode == "settings":
+            self.layout("results" if self.last_report["issues"] else "message")
+        else:
+            self.layout("settings")
+
+    def panels(self, mode):
+        # On short screens, give the results the space used by the folder form.
+        for widget in (self.panel_switch, self.panel_save):
+            widget.pack_forget()
+        self.pair.grid_remove()
+        self.form.grid()
+        self.actions.grid()
+        if mode == "results":
+            self.findings.grid()
+        else:
+            self.findings.grid_remove()
+        if not self.compact:
+            return
+        if mode == "running":
+            self.form.grid_remove()
+        if not self.last_report:
+            return
+        if mode == "settings":
+            self.panel_switch.configure(text=self.t("Back to results", "返回结果"))
+        else:
+            self.form.grid_remove()
+            self.actions.grid_remove()
+            self.panel_switch.configure(text=self.t("Folders & settings", "目录与设置"))
+            self.panel_save.pack(side="right", padx=(0, self.unit(8)))
+            labels = []
+            for path in self.paths[:2]:
+                value = visible(path.get())
+                labels.append(
+                    value[:8] + "…" + value[-23:] if len(value) > 32 else value
+                )
+            self.pair.configure(text="   →   ".join(labels))
+            self.pair.grid()
+        self.panel_switch.pack(side="right", padx=(0, self.unit(8)))
+
     def layout(self, mode, *, resize=False):
         """Fit the controls at startup. Only a list of differences needs a tall window."""
         if self.layout_mode == mode and not resize:
             return
         previous = self.layout_mode
         self.layout_mode = mode
-        if mode == "ready":
+        self.panels(mode)
+        if mode in ("ready", "settings"):
             self.status.grid_remove()
             self.tray.grid_remove()
         else:
@@ -422,8 +472,11 @@ class Window:
             view = self.findings.view()
             if self.root.state() == "normal":
                 self.result_height = self.root.winfo_height()
+        editing = self.layout_mode == "settings"
         self.zh = not self.zh
         self.render(view)
+        if editing and self.last_report:
+            self.layout("settings")
 
     def choose(self, index):
         if index < 2:
@@ -576,14 +629,6 @@ class Window:
                 if field.get():
                     self.written.append(field.get())
                     field.set("")
-        if (
-            self.options.get()
-            and self.compact
-            and result["issues"]
-            and not self.paths[4].get()
-        ):
-            # Both output fields are now empty. Give their space to the table.
-            self.change_options()
         self.last_report = result
         self.summary(result)
 
@@ -636,13 +681,11 @@ class Window:
             lines.append(words["safety"])
         self.footer.configure(text="  ".join(lines))
         if result["issues"]:
-            self.findings.grid()
             if not keep_filter:
                 self.findings.populate(result, view)
             else:
                 self.findings.selected()
         else:
-            self.findings.grid_remove()
             self.detail(None)
         self.layout("results" if result["issues"] else "message", resize=keep_filter)
 

@@ -16,6 +16,8 @@ In this test, both copies of `DSC_0084.NEF` are 1,445,984 bytes. The first diffe
 4. To list missing files, choose **Missing from copy**, then **Select all** and **Copy paths**. In the table, **Ctrl+A** and **Ctrl+C** copy every matching path across all pages, one per line.
 5. **Save report…** writes all findings to an HTML file, including rows hidden by your filter.
 
+On a short screen, the results use the space occupied by the folder fields. **Folders & settings** shows both full paths. **Back to results** keeps your filter.
+
 For a long run, open **Reports and checkpoints** before starting and set a new progress file. After stopping, select that file under **Resume from** to continue. Leave the field empty for a fresh comparison.
 
 ## Run from source
