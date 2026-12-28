@@ -12,7 +12,7 @@ from tkinter.font import nametofont
 from spaceproof import verify
 from spaceproof.engine import save_report
 from spaceproof.findings import Findings
-from spaceproof.report import LABELS, describe, error_message, visible
+from spaceproof.report import LABELS, describe, disk_note, error_message, visible
 
 INK = "#1a1a1a"
 MUTED = "#626262"
@@ -675,8 +675,8 @@ class Window:
             lines.append(words["empty"])
         if count["resumed"]:
             lines.append(words["reuse"])
-        if result["same_volume"]:
-            lines.append(words["same"])
+        if warning := disk_note(result, t("en", "zh")):
+            lines.append(warning)
         if not lines:
             lines.append(words["safety"])
         self.footer.configure(text="  ".join(lines))

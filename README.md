@@ -16,6 +16,8 @@ In this test, both copies of `DSC_0084.NEF` are 1,445,984 bytes. The first diffe
 4. To list missing files, choose **Missing from copy**, then **Select all** and **Copy paths**. In the table, **Ctrl+A** and **Ctrl+C** copy every matching path across all pages, one per line.
 5. **Save report…** writes all findings to an HTML file, including rows hidden by your filter.
 
+Two drive letters can share a disk. SpaceProof checks the [Windows volume mapping](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-ioctl_volume_get_volume_disk_extents) and warns when a disk failure could affect both copies, even if every file matches. For different Windows volumes, `shared_disks` in the JSON report lists common disk numbers or `null` if the mapping is unavailable. An empty list does not prove the copies are physically independent.
+
 On a short screen, the results use the space occupied by the folder fields. **Folders & settings** shows both full paths. **Back to results** keeps your filter.
 
 For a long run, open **Reports and checkpoints** before starting and set a new progress file. After stopping, select that file under **Resume from** to continue. Leave the field empty for a fresh comparison.

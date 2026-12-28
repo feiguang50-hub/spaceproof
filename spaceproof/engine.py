@@ -486,6 +486,8 @@ def verify(
         "same_volume": same_volume,
         "finished_utc": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    if os.name == "nt" and not same_volume:
+        result["shared_disks"] = _winchange.shared_disks(src, dst)
     if export:
         _write_report(result, export, lang)
     return result

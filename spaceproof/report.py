@@ -161,6 +161,29 @@ def describe(item, lang):
     return explain(lang, item["kind"], **fields)
 
 
+def disk_note(result, lang):
+    if result["same_volume"]:
+        return LABELS[lang]["same"]
+    if "shared_disks" not in result:
+        return ""
+    disks = result["shared_disks"]
+    if disks is None:
+        return (
+            "无法确认两个目录是否在同一块磁盘上。盘符不同也可能共用磁盘。"
+            if lang == "zh"
+            else "Windows could not identify both disks. Drive letters can share a disk."
+        )
+    if not disks:
+        return ""
+    numbers = ", ".join(str(i) for i in disks)
+    if lang == "zh":
+        return f"两个分区共用磁盘 {numbers}。这块磁盘故障时，两份数据都可能丢失。"
+    label = "disk" if len(disks) == 1 else "disks"
+    return (
+        f"Both volumes use {label} {numbers}. A disk failure could affect both copies."
+    )
+
+
 def notes(result, lang):
     words = LABELS[lang]
     notes = []
@@ -170,8 +193,8 @@ def notes(result, lang):
         notes.append(words["empty"])
     if result["counts"]["resumed"]:
         notes.append(words["reuse"])
-    if result["same_volume"]:
-        notes.append(words["same"])
+    if warning := disk_note(result, lang):
+        notes.append(warning)
     if result["status"] == "different":
         notes.append(words["guidance"])
     notes.extend((words["safety"], words["scope"]))

@@ -54,6 +54,42 @@ class Verification(unittest.TestCase):
         self.assertEqual(result["issues"], [])
         self.assertEqual(snapshot(), before)
 
+    @unittest.skipUnless(os.name == "nt", "Windows volume metadata")
+    def test_local_disk_overlap(self):
+        from spaceproof import _winchange
+
+        for first, second, expected in (
+            ({0, 1}, {0}, [0]),
+            ({1, 2, 3}, {3, 1}, [1, 3]),
+            ({0}, {1}, []),
+            ({0}, set(), None),
+        ):
+            with (
+                self.subTest(first=first, second=second),
+                patch.object(_winchange, "_disk_numbers", side_effect=(first, second)),
+            ):
+                self.assertEqual(_winchange.shared_disks(self.a, self.b), expected)
+        with patch.object(
+            _winchange, "_disk_numbers", side_effect=OSError("unavailable")
+        ):
+            self.assertIsNone(_winchange.shared_disks(self.a, self.b))
+
+    def test_disk_advice_is_separate_from_file_verdict(self):
+        from spaceproof.report import disk_note, render
+
+        self.pair()
+        row = self.check("verified")
+        row.update(same_volume=False, shared_disks=[0])
+        self.assertIn("共用磁盘 0", render(row, "zh"))
+        self.assertIn("普通文件内容一致", render(row, "zh"))
+        self.assertIn("Both volumes use disk 0", render(row, "en"))
+        row["shared_disks"] = None
+        self.assertIn("无法确认", render(row, "zh"))
+        self.assertIn("could not identify", render(row, "en"))
+        row["shared_disks"] = []
+        self.assertEqual(disk_note(row, "en"), "")
+        self.assertEqual(row["status"], "verified")
+
     def test_byte_offset_after_chunk_boundary(self):
         data = b"x" * (engine.CHUNK + 12)
         self.pair("film", data + b"1a", data + b"2a")
