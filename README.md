@@ -11,9 +11,10 @@ In this test, both copies of `DSC_0084.NEF` are 1,445,984 bytes. The first diffe
 ## Windows
 
 1. Wait for the copy to finish, pause sync and open `SpaceProof.exe`.
-2. Select the original folder and its copy, for example `E:\DCIM` and `F:\Trip\DCIM`. Quoted paths work too. Click **Compare folders**.
-3. Select a row for details. Use **Ctrl+F** to find a path and **Ctrl+C** to copy selected paths, one per line.
-4. **Save report…** writes all findings to an HTML file, including rows hidden by your filter.
+2. Select the original folder and its copy, for example `E:\DCIM` and `F:\Trip\DCIM`. Use **Swap folders** if they are reversed. Click **Compare folders** or press **Ctrl+Enter**.
+3. Select a row for details. Click a column heading to sort by finding, path or file size. **Ctrl+F** searches paths.
+4. To list missing files, choose **Missing from copy**, then **Select all** and **Copy paths**. In the table, **Ctrl+A** and **Ctrl+C** copy every matching path across all pages, one per line.
+5. **Save report…** writes all findings to an HTML file, including rows hidden by your filter.
 
 For a long run, open **Reports and checkpoints** before starting and set a new progress file. After stopping, select that file under **Resume from** to continue. Leave the field empty for a fresh comparison.
 

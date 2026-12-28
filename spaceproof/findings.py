@@ -25,6 +25,9 @@ class Findings(ttk.Frame):
         self.matches = []
         self.kinds = []
         self.page = 0
+        self.all_selected = False
+        self.order = None
+        self.descending = False
         self.pending = None
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
@@ -60,11 +63,17 @@ class Findings(ttk.Frame):
             t("Original (bytes)", "原件（字节）"),
             t("Copy (bytes)", "副本（字节）"),
         ]
+        self.titles = dict(zip(columns, titles))
         for idx, (column, label, width) in enumerate(
             zip(columns, titles, (188, 180, 136, 138))
         ):
             anchor = "w" if idx < 2 else "e"
-            self.table.heading(column, text=label, anchor=anchor)
+            self.table.heading(
+                column,
+                text=label,
+                anchor=anchor,
+                command=lambda key=column: self.sort_by(key),
+            )
             self.table.column(
                 column,
                 width=u(width),
@@ -80,9 +89,10 @@ class Findings(ttk.Frame):
         self.table.pack(side="left", fill="both", expand=True)
         self.table.bind("<<TreeviewSelect>>", self.selected)
         self.table.bind("<Control-c>", self.copy_paths)
-        self.table.bind("<Control-a>", self.select_page)
+        self.table.bind("<Control-a>", self.select_all)
         if self.tk.call("tk", "windowingsystem") == "aqua":
             self.table.bind("<Command-c>", self.copy_paths)
+            self.table.bind("<Command-a>", self.select_all)
         self.table.bind("<Prior>", lambda _: self.flip(-1))
         self.table.bind("<Next>", lambda _: self.flip(1))
         self.nothing = ttk.Label(
@@ -101,13 +111,30 @@ class Findings(ttk.Frame):
         self.feedback = ttk.Label(nav, style="Muted.TLabel")
         nav.columnconfigure(1, weight=1)
         self.feedback.grid(row=0, column=1, sticky="w", padx=u(16))
-        self.previous.grid(row=0, column=2, padx=u(5))
-        self.next.grid(row=0, column=3)
+        self.select_button = ttk.Button(nav, command=self.toggle_selection)
+        self.select_button.grid(row=0, column=2, padx=(0, u(5)))
+        self.previous.grid(row=0, column=3, padx=u(5))
+        self.next.grid(row=0, column=4)
 
     def t(self, english, chinese):
         return chinese if self.lang == "zh" else english
 
-    def populate(self, result):
+    def view(self):
+        if self.pending is not None:
+            self.filter()
+        return {
+            "category": self.category.current(),
+            "query": self.term.get(),
+            "order": self.order,
+            "descending": self.descending,
+            "page": self.page,
+            "all": self.all_selected,
+            "selection": self.table.selection(),
+            "focus": self.table.focus(),
+            "top": self.table.yview()[0],
+        }
+
+    def populate(self, result, view=None):
         self.items = result["issues"]
         self.kinds = list(dict.fromkeys(row["kind"] for row in self.items))
         options = [self.t("All findings", "全部差异") + f"  ({len(self.items):,})"]
@@ -115,9 +142,11 @@ class Findings(ttk.Frame):
             f"{self.words[k]}  ({result['counts'][k]:,})" for k in self.kinds
         )
         self.category.configure(values=options)
-        self.category.current(0)
-        self.term.set("")
-        self.filter()
+        self.category.current(view["category"] if view else 0)
+        self.term.set(view["query"] if view else "")
+        self.order = view["order"] if view else None
+        self.descending = view["descending"] if view else False
+        self.filter(view=view)
 
     def clear(self):
         if self.pending is not None:
@@ -128,13 +157,49 @@ class Findings(ttk.Frame):
         self.table.delete(*self.table.get_children())
         self.kinds = []
         self.page = 0
+        self.all_selected = False
 
     def schedule(self, *_):
         if self.pending is not None:
             self.after_cancel(self.pending)
         self.pending = self.after(120, self.filter)
 
-    def filter(self, event=None):
+    def sort_by(self, key):
+        self.descending = (
+            not self.descending
+            if self.order == key
+            else key in ("source", "destination")
+        )
+        self.order = key
+        self.filter()
+
+    def sort_matches(self):
+        for column, title in self.titles.items():
+            marker = (" ↓" if self.descending else " ↑") if column == self.order else ""
+            self.table.heading(column, text=title + marker)
+        if self.order is None:
+            return
+        if self.order in ("source", "destination"):
+            field = self.order + "_bytes"
+
+            # Unknown lengths (missing files and directories) always sort last.
+            def size(i):
+                value = self.items[i].get(field)
+                return value is None, -(value or 0) if self.descending else value or 0
+
+            self.matches.sort(key=size)
+        elif self.order == "kind":
+            # Keep rows in the same groups when the UI language changes.
+            priority = {key: n for n, key in enumerate(self.kinds)}
+            self.matches.sort(
+                key=lambda i: priority[self.items[i]["kind"]], reverse=self.descending
+            )
+        else:
+            self.matches.sort(
+                key=lambda i: self.items[i]["path"].casefold(), reverse=self.descending
+            )
+
+    def filter(self, event=None, *, view=None):
         if self.pending is not None:
             self.after_cancel(self.pending)
             self.pending = None
@@ -149,10 +214,12 @@ class Findings(ttk.Frame):
             if (not kind or row["kind"] == kind)
             and (not q or q in row["path"].casefold())
         ]
-        self.page = 0
-        self.refresh()
+        self.sort_matches()
+        self.page = view["page"] if view else 0
+        self.all_selected = bool(view and view["all"])
+        self.refresh(view)
 
-    def refresh(self):
+    def refresh(self, view=None):
         self.table.delete(*self.table.get_children())
         self.feedback.configure(text="")
         start = self.page * PAGE_SIZE
@@ -189,9 +256,14 @@ class Findings(ttk.Frame):
                 button.grid_remove()
         if rows:
             self.nothing.place_forget()
-            self.table.selection_set(str(rows[0]))
-            self.table.focus(str(rows[0]))
-            self.table.yview_moveto(0)
+            if self.all_selected:
+                self.table.selection_set(self.table.get_children())
+            elif view:
+                self.table.selection_set(view["selection"])
+            else:
+                self.table.selection_set(str(rows[0]))
+            self.table.focus(view["focus"] if view else str(rows[0]))
+            self.table.yview_moveto(view["top"] if view else 0)
         else:
             self.nothing.place(relx=0.5, rely=0.58, anchor="center")
         self.selected()
@@ -206,22 +278,45 @@ class Findings(ttk.Frame):
 
     def selected(self, event=None):
         selection = self.table.selection()
+        if self.all_selected and len(selection) != len(self.table.get_children()):
+            self.all_selected = False
+        count = len(self.matches) if self.all_selected else len(selection)
         self.feedback.configure(text="")
+        self.select_button.configure(
+            state="normal" if self.matches else "disabled",
+            text=self.t("Clear selection", "取消全选")
+            if self.all_selected
+            else self.t("Select all", "全选"),
+        )
         self.copy.configure(
-            state="normal" if selection else "disabled",
-            text=self.t("Copy paths", "复制路径")
-            if len(selection) > 1
+            state="normal" if count else "disabled",
+            text=self.t(f"Copy {count:,} paths", f"复制 {count:,} 条路径")
+            if count > 1
             else self.t("Copy path", "复制路径"),
         )
         if self.items:
             self.on_select(self.items[int(selection[0])] if selection else None)
 
-    def select_page(self, event=None):
+    def select_all(self, event=None):
+        if self.pending is not None:
+            self.filter()
+        self.all_selected = bool(self.matches)
         self.table.selection_set(self.table.get_children())
+        self.selected()
         return "break"
 
+    def toggle_selection(self):
+        if self.all_selected:
+            self.all_selected = False
+            self.table.selection_set(())
+            self.selected()
+        else:
+            self.select_all()
+
     def copy_paths(self, event=None):
-        selection = self.table.selection()
+        if self.pending is not None:
+            self.filter()
+        selection = self.matches if self.all_selected else self.table.selection()
         if selection:
             rows = [visible(self.items[int(i)]["path"]) for i in selection]
             try:

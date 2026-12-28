@@ -95,7 +95,7 @@ class Desktop(unittest.TestCase):
         self.assertNotIn("照片/one", w.details.get("1.0", "end"))
         browser.term.set("照片\\")
         browser.filter()
-        browser.select_page()
+        browser.select_all()
         self.root.update()
         with (
             patch.object(browser, "clipboard_clear"),
@@ -143,3 +143,78 @@ class Desktop(unittest.TestCase):
         w.paths[2].set(str(output))
         self.assertIsNone(self.compare())
         self.assertIn("文件已存在", w.details.get("1.0", "end"))
+
+    def test_select_all_filtered_paths_across_pages_and_change_language(self):
+        for i in range(237):
+            (self.a / f"photo_{i:03}.jpg").write_bytes(b"x" * i)
+        (self.b / "keep.txt").touch()
+        w = self.window
+        self.compare()
+        f = w.findings
+        f.term.set("PHOTO_")
+        f.sort_by("source")
+        f.select_button.invoke()
+        self.root.update()
+        self.assertIn("237", f.copy["text"])
+        f.next.invoke()
+        self.root.update()
+        w.language.invoke()
+        self.root.update()
+        f = w.findings
+        self.assertEqual((f.page, f.term.get(), f.order), (1, "PHOTO_", "source"))
+        self.assertTrue(f.descending)
+        self.assertEqual(len(f.table.selection()), 37)
+        with (
+            patch.object(f, "clipboard_clear"),
+            patch.object(f, "clipboard_append") as append,
+        ):
+            f.copy.invoke()
+            self.assertEqual(
+                append.call_args.args[0].splitlines(),
+                [f"photo_{i:03}.jpg" for i in reversed(range(237))],
+            )
+            last = f.table.get_children()[-1]
+            f.table.selection_set(last)
+            self.root.update()
+            f.copy.invoke()
+            self.assertEqual(append.call_args.args[0], "photo_000.jpg")
+            f.select_all()
+            f.select_button.invoke()
+            self.assertTrue(f.copy.instate(["disabled"]))
+            f.term.set("photo_21")
+            f.select_all()
+            f.copy.invoke()
+            self.assertEqual(len(append.call_args.args[0].splitlines()), 10)
+        w.swap_folders()
+        self.assertIsNone(w.last_report)
+        self.assertEqual(w.paths[0].get(), str(self.b))
+        self.assertEqual(w.paths[1].get(), str(self.a))
+        self.assertEqual(self.compare()["counts"]["extra"], 237)
+
+    def test_sort_sizes_with_unknowns_and_keep_a_single_selection(self):
+        (self.a / "big").write_bytes(b"1234567890")
+        (self.a / "small").write_bytes(b"12")
+        (self.b / "copy-only").touch()
+        self.compare()
+        f = self.window.findings
+        f.sort_by("source")
+        self.assertEqual(
+            [f.items[i]["path"] for i in f.matches], ["big", "small", "copy-only"]
+        )
+        f.sort_by("source")
+        self.assertEqual(
+            [f.items[i]["path"] for i in f.matches], ["small", "big", "copy-only"]
+        )
+        f.category.current(1)
+        f.filter()
+        last = f.table.get_children()[-1]
+        f.table.selection_set(last)
+        self.root.update()
+        self.window.switch()
+        f = self.window.findings
+        self.assertEqual(f.category.current(), 1)
+        self.assertEqual(f.table.selection(), (last,))
+        f.term.set("no such file")
+        f.filter()
+        self.window.switch()
+        self.assertTrue(self.window.findings.copy.instate(["disabled"]))

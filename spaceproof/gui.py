@@ -51,8 +51,9 @@ class Window:
             root.iconphoto(True, self.mark)
         root.configure(bg=BG)
         width = min(self.unit(946), root.winfo_screenwidth() - 28)
-        height = min(self.unit(726), root.winfo_screenheight() - 90)
-        root.geometry(f"{width}x{height}")
+        self.result_height = self.unit(726)
+        self.layout_mode = None
+        root.geometry(f"{width}x{self.unit(245)}")
         self.render()
         for field in self.paths[:2]:
             field.trace_add("write", self.reset_result)
@@ -83,7 +84,7 @@ class Window:
             self.findings.search.select_range(0, tk.END)
         return "break"
 
-    def reset_result(self, *_):
+    def reset_result(self, *_, starting=False):
         if self.running:
             return
         self.last_report = None
@@ -93,21 +94,23 @@ class Window:
         self.save_button.configure(state="disabled")
         self.progress["value"] = 0
         self.progress.grid_remove()
-        self.status.configure(text=self.t("Ready", "尚未核对"), fg=MUTED)
-        self.show(
-            self.t(
-                "Compares file contents byte by byte and checks relative paths, including empty folders.",
-                "逐字节核对文件内容，同时检查相对路径和空文件夹。",
-            )
-        )
+        self.status.configure(text="", fg=MUTED)
+        self.show("")
         self.footer.configure(
             text=self.t(
-                "Keep a separate backup of the originals.",
-                "请保留独立备份。",
+                "Compares file contents and relative paths, including empty folders. Ctrl+Enter to start.",
+                "逐字节核对文件，同时检查相对路径和空文件夹。按 Ctrl+Enter 开始。",
             )
         )
-        self.empty.grid()
-        self.draw_empty()
+        if not starting:
+            self.layout("ready")
+
+    def swap_folders(self):
+        if self.running:
+            return
+        left, right = (field.get() for field in self.paths[:2])
+        self.paths[0].set(right)
+        self.paths[1].set(left)
 
     def t(self, en, zh):
         return zh if self.zh else en
@@ -214,7 +217,7 @@ class Window:
             thickness=u(4),
         )
 
-    def render(self):
+    def render(self, view=None):
         t = self.t
         u = self.unit
         for widget in self.root.winfo_children():
@@ -222,6 +225,7 @@ class Window:
         self.styles()
         margin = u(16 if self.compact else 23)
         gap = u(7 if self.compact else 12)
+        self.layout_mode = None
         frame = ttk.Frame(self.root)
         frame.pack(fill="both", expand=True, padx=margin, pady=(gap, gap))
         frame.columnconfigure(0, weight=1)
@@ -297,6 +301,11 @@ class Window:
             command=self.save,
             state="disabled",
         )
+        swap = ttk.Button(
+            actions, text=t("Swap folders", "交换目录"), command=self.swap_folders
+        )
+        swap.pack(side="left", padx=(u(9), 0))
+        self.controls.append(swap)
         self.save_button.pack(side="left", padx=u(9))
         self.cancel = ttk.Button(
             actions, text=t("Stop", "停止"), command=self.stop.set, state="disabled"
@@ -314,18 +323,11 @@ class Window:
             frame, anchor="w", text="", bg=BG, fg=INK, font=(self.font[0], 12, "bold")
         )
         self.status.grid(row=4, column=0, sticky="ew", pady=gap)
-        self.empty = ttk.Frame(frame)
-        self.empty.grid(row=5, column=0, sticky="nsew")
-        self.idle = tk.Canvas(
-            self.empty, background="#fafafa", highlightthickness=0, width=1, height=1
-        )
-        self.idle.pack(fill="both", expand=True)
-        self.idle.bind("<Configure>", self.draw_empty)
         self.findings = Findings(frame, t("en", "zh"), u, self.detail)
         self.findings.grid(row=5, column=0, sticky="nsew")
         self.findings.grid_remove()
 
-        tray = ttk.Frame(frame)
+        self.tray = tray = ttk.Frame(frame)
         tray.grid(row=6, column=0, sticky="ew", pady=(gap, 0))
         self.details = tk.Text(
             tray,
@@ -356,82 +358,9 @@ class Window:
         )
         self.toggle_options()
         if self.last_report:
-            self.summary(self.last_report)
+            self.summary(self.last_report, view=view)
         else:
             self.reset_result()
-
-    def draw_empty(self, event=None):
-        canvas = self.idle
-        canvas.delete("all")
-        w, h = canvas.winfo_width(), canvas.winfo_height()
-        x, y = w / 2, h / 2
-        u = self.unit
-        if h < u(65):
-            return
-        if self.running:
-            message = self.t("Checking both folders…", "正在核对两个文件夹…")
-        elif self.last_report:
-            if self.last_report["status"] == "review":
-                message = self.t("Some results need review", "部分文件有待复核")
-            else:
-                message = LABELS[self.t("en", "zh")][
-                    "partial" if self.last_report["status"] == "incomplete" else "clean"
-                ]
-        else:
-            message = self.t(
-                "Select the original folder and its copy", "选择原件目录和副本目录"
-            )
-        if h > u(127):
-            y -= u(17)
-            for side in (-1, 1):
-                edge = x + side * u(72)
-                a = edge - u(30)
-                b = edge + u(30)
-                canvas.create_polygon(
-                    a,
-                    y - u(20),
-                    a + u(24),
-                    y - u(20),
-                    a + u(31),
-                    y - u(13),
-                    b,
-                    y - u(13),
-                    b,
-                    y + u(21),
-                    a,
-                    y + u(21),
-                    fill="#ebebeb",
-                    outline="#737373",
-                    width=u(2),
-                )
-                canvas.create_line(a, y - u(7), b, y - u(7), fill="#737373", width=u(2))
-            if self.last_report and self.last_report["status"] == "verified":
-                for sy in (-1, 1):
-                    canvas.create_line(
-                        x - u(15),
-                        y + sy * u(4),
-                        x + u(15),
-                        y + sy * u(4),
-                        width=u(2),
-                        fill=GREEN,
-                    )
-            else:
-                for dx in (-10, 0, 10):
-                    mx = x + u(dx)
-                    canvas.create_oval(
-                        mx - u(2), y - u(2), mx + u(2), y + u(2), fill=MUTED, outline=""
-                    )
-            y += u(47)
-        canvas.create_text(
-            x,
-            y,
-            text=message,
-            font=self.font,
-            fill=MUTED,
-            anchor="center",
-            justify="center",
-            width=w - 24,
-        )
 
     def change_options(self):
         self.options.set(not self.options.get())
@@ -448,25 +377,53 @@ class Window:
                 widget.grid()
             else:
                 widget.grid_remove()
-        self.root.update_idletasks()
-        max_w = self.root.winfo_screenwidth() - 28
-        max_h = self.root.winfo_screenheight() - 90
-        # Leave room for the results header and at least two complete rows.
-        baseline = 550 if self.compact else 625
-        minimum = min(self.unit(baseline + (145 if self.options.get() else 0)), max_h)
-        self.root.minsize(min(self.unit(755), max_w), minimum)
-        if self.root.winfo_height() < minimum:
-            self.root.geometry(
-                f"{min(max_w, max(self.root.winfo_width(), self.unit(850)))}x{minimum}"
-            )
-        if self.root.winfo_y() + self.root.winfo_height() > max_h + 50:
-            self.root.geometry(
-                f"+{max(0, self.root.winfo_x())}+{max(0, max_h - self.root.winfo_height())}"
-            )
+        if self.layout_mode:
+            self.layout(self.layout_mode, resize=True)
+
+    def layout(self, mode, *, resize=False):
+        """Fit the controls at startup. Only a list of differences needs a tall window."""
+        if self.layout_mode == mode and not resize:
+            return
+        previous = self.layout_mode
+        self.layout_mode = mode
+        if mode == "ready":
+            self.status.grid_remove()
+            self.tray.grid_remove()
+        else:
+            self.status.grid()
+            self.tray.grid()
+        root = self.root
+        root.update_idletasks()
+        if previous == "results" and root.state() == "normal":
+            self.result_height = root.winfo_height()
+        max_w = root.winfo_screenwidth() - 28
+        max_h = root.winfo_screenheight() - 90
+        natural = root.winfo_reqheight()
+        if mode == "results":
+            # Let the user shrink the six-row table down to two visible rows.
+            minimum = min(max_h, natural - self.unit(4 * 32))
+            height = min(max_h, max(self.result_height, minimum))
+        else:
+            minimum = height = min(max_h, natural)
+        root.minsize(min(self.unit(755), max_w), minimum)
+        if root.state() == "zoomed":
+            return
+        width = min(max_w, max(root.winfo_width(), self.unit(755)))
+        if mode == "running" and previous == "results":
+            height = min(max_h, max(height, self.result_height))
+        size = f"{width}x{height}"
+        if root.winfo_y() + height > max_h + 50:
+            size += f"+{max(0, root.winfo_x())}+{max(0, max_h - height)}"
+        root.geometry(size)
 
     def switch(self):
+        view = None
+        if self.last_report and self.last_report["issues"]:
+            view = self.findings.view()
+            if self.root.state() == "normal":
+                self.result_height = self.root.winfo_height()
         self.zh = not self.zh
-        self.render()
+        self.render(view)
 
     def choose(self, index):
         if index < 2:
@@ -517,11 +474,14 @@ class Window:
                 if len(value) >= 2 and value[0] == value[-1] == '"':
                     field.set(value[1:-1])
         src, dst, report, checkpoint, resume = [p.get() for p in self.paths]
-        self.reset_result()
+        self.reset_result(starting=True)
         if not src or not dst:
             self.status.configure(
                 text=self.t("Select both folders", "请选择两个文件夹"), fg=ERROR
             )
+            self.show(self.footer["text"])
+            self.footer.configure(text="")
+            self.layout("message")
             self.entries[0 if not src else 1].focus_set()
             return
         if not self.options.get():
@@ -534,23 +494,24 @@ class Window:
         self.save_button.pack_forget()
         self.cancel.configure(state="normal")
         self.cancel.pack(side="left", padx=self.unit(9))
-        self.draw_empty()
         self.progress.grid()
         self.status.configure(text=self.t("Scanning…", "扫描中…"), fg=ACTION)
         self.show("")
-        opts = dict(
-            report=report or None,
-            checkpoint=checkpoint or None,
-            resume=resume or None,
-            lang=self.t("en", "zh"),
-            progress=self.update_progress,
-            cancel=self.stop,
-        )
+        self.footer.configure(text=self.t("Press Esc to stop.", "按 Esc 停止核对。"))
+        self.layout("running")
+        opts = {
+            "report": report or None,
+            "checkpoint": checkpoint or None,
+            "resume": resume or None,
+            "lang": self.t("en", "zh"),
+            "progress": self.update_progress,
+            "cancel": self.stop,
+        }
 
         def work():
             try:
                 self.events.put((verify(src, dst, **opts), None))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - the worker must unblock the UI on failure
                 self.events.put((None, error_message(exc, opts["lang"])))
 
         threading.Thread(target=work, daemon=True).start()
@@ -603,11 +564,12 @@ class Window:
         self.cancel.pack_forget()
         self.save_button.pack(side="left", padx=self.unit(9))
         if result is None:
-            self.draw_empty()
             self.status.configure(
                 text=self.t("Could not finish", "未完成核对"), fg=ERROR
             )
             self.show(error)
+            self.footer.configure(text="")
+            self.layout("message")
             return
         if self.options.get():
             for field in self.paths[2:4]:
@@ -625,7 +587,7 @@ class Window:
         self.last_report = result
         self.summary(result)
 
-    def summary(self, result, *, keep_filter=False):
+    def summary(self, result, *, keep_filter=False, view=None):
         t = self.t
         state = result["status"]
         count = result["counts"]
@@ -652,7 +614,12 @@ class Window:
                 f"本次核对一致 {fresh} 个     沿用 {count['resumed']:,} 个",
             )
         self.status.configure(
-            text=f"{title}     {matched}", fg=ERROR if state == "incomplete" else INK
+            text=f"{title}     {matched}",
+            fg=ERROR
+            if state == "incomplete"
+            else GREEN
+            if state == "verified"
+            else INK,
         )
         self.progress["value"] = 100 if state != "incomplete" else 0
         self.save_button.configure(state="normal")
@@ -669,17 +636,15 @@ class Window:
             lines.append(words["safety"])
         self.footer.configure(text="  ".join(lines))
         if result["issues"]:
-            self.empty.grid_remove()
             self.findings.grid()
             if not keep_filter:
-                self.findings.populate(result)
+                self.findings.populate(result, view)
             else:
                 self.findings.selected()
         else:
             self.findings.grid_remove()
-            self.empty.grid()
-            self.draw_empty()
             self.detail(None)
+        self.layout("results" if result["issues"] else "message", resize=keep_filter)
 
     def detail(self, item):
         result = self.last_report
