@@ -1,23 +1,21 @@
 # SpaceProof
 
-[简体中文](README.zh-CN.md) · [Windows download](https://github.com/feiguang50-hub/spaceproof/releases/latest/download/SpaceProof.exe) · [Releases](https://github.com/feiguang50-hub/spaceproof/releases)
+Compare two folders byte by byte. SpaceProof lists missing, extra and changed files without modifying either folder.
 
-SpaceProof reads an original folder and a copy side by side. It compares the bytes, reports missing paths and tells a cut-off transfer from a different file of the same size. It never copies, repairs or deletes the files it checks.
+[Download for Windows](https://github.com/feiguang50-hub/spaceproof/releases/latest/download/SpaceProof.exe) · [All releases](https://github.com/feiguang50-hub/spaceproof/releases) · [简体中文](README.zh-CN.md)
 
-![The SpaceProof desktop showing a photo with the same size on both drives but different contents](docs/desktop-en.png)
+![A file with the same size on both sides but different contents](docs/desktop-en.png)
 
-Look at `DSC_0084.NEF`. Both files are **1,445,984 bytes**. The first difference is at offset **65,536**. The next photo, `DSC_0085.JPG`, stops halfway through an otherwise matching copy. [See the offline report](docs/report-en.png) for all six findings. The screenshots use generated test files.
+In this test, both copies of `DSC_0084.NEF` are 1,445,984 bytes. The first difference is at offset 65,536. [View the report](docs/report-en.png)
 
-## Check a transfer
+## Windows
 
-1. Finish copying and pause sync. On Windows, open [SpaceProof.exe](https://github.com/feiguang50-hub/spaceproof/releases/latest/download/SpaceProof.exe). On macOS or Linux, use the Python instructions below.
-2. Choose matching folders, such as `E:\DCIM` and `F:\Trip\DCIM`. You can paste a Windows **Copy as path** selection with the quotes still on. Select **Compare folders**.
-3. Filter by finding or press **Ctrl+F** to search all paths. Select a row to see the first differing byte. Select several rows and press **Ctrl+C** to copy their relative paths, one per line.
-4. **Save report…** writes all findings to a new HTML file outside both folders, even if a filter is active. Open it offline, search it in your browser, or print it.
+1. Wait for the copy to finish, pause sync and open `SpaceProof.exe`.
+2. Select the original folder and its copy, for example `E:\DCIM` and `F:\Trip\DCIM`. Quoted paths work too. Click **Compare folders**.
+3. Select a row for details. Use **Ctrl+F** to find a path and **Ctrl+C** to copy selected paths, one per line.
+4. **Save report…** writes all findings to an HTML file, including rows hidden by your filter.
 
-To stop and continue a long check, open **Reports and resume** before starting and choose a new progress file. **Stop** saves the matches so far. Next time, select that file under **Resume from**. To confirm the entire copy, always finish with a fresh comparison.
-
-A difference doesn't tell you which version to keep. **Keep a separate backup** even when every file matches.
+For a long run, open **Reports and checkpoints** before starting and set a new progress file. After stopping, select that file under **Resume from** to continue. Leave the field empty for a fresh comparison.
 
 ## Run from source
 
@@ -36,11 +34,11 @@ spaceproof "Originals" "Copy" --resume first.jsonl --checkpoint second.jsonl
 spaceproof "Originals" "Copy" --json --report full.json
 ~~~
 
-- **Pause and resume**. Use Ctrl+C or the desktop stop button. A checkpoint records completed matching files, so an interrupted large file starts again. Choose a new checkpoint name for each run. The old file stays unchanged.
-- **Confirm with a fresh run**. Resume can skip files whose identity, sizes and timestamps appear unchanged. These attributes can miss edits. Reused matches always prevent a verified result. Omit `--resume` to reread every pair.
-- **Privacy**. Reports and checkpoints contain paths and may reveal private filenames. Store them outside the two trees. Existing files are never overwritten. Use `--lang zh` for Chinese explanations.
+Ctrl+C stops the check. Checkpoints record completed matches. A file interrupted mid-read starts over next time. `--resume` skips previous matches if their identities, sizes and timestamps still agree. These checks can miss edits. Omit `--resume` to read all files again.
 
-## Read the result
+Reports and checkpoints include file paths. Choose new filenames outside both folders. Use `--lang zh` for Chinese output.
+
+## Exit codes
 
 | Exit | JSON status | Meaning |
 | --- | --- | --- |

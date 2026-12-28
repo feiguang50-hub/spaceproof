@@ -72,7 +72,7 @@ class Findings(ttk.Frame):
                 anchor=anchor,
                 stretch=(column == "path"),
             )
-        self.table.tag_configure("tint", background="#f6f8fc")
+        self.table.tag_configure("tint", background="#fafafa")
         self.table.tag_configure("plain", background="white")
         scroll = ttk.Scrollbar(grid, orient="vertical", command=self.table.yview)
         self.table.configure(yscrollcommand=scroll.set)
@@ -172,10 +172,11 @@ class Findings(ttk.Frame):
                 ),
                 tags=("tint" if n % 2 else "plain",),
             )
+        count = f"{total:,}"
+        if total > PAGE_SIZE:
+            count = f"{start + 1:,}–{start + len(rows):,} / {count}"
         self.counter.configure(
-            text=(f"{start + 1:,}–{start + len(rows):,} / {total:,}" if rows else "0")
-            + "  "
-            + self.t("paths", "项")
+            text=count + " " + self.t("path" if total == 1 else "paths", "项")
         )
         for button, allowed in [
             (self.previous, start > 0),

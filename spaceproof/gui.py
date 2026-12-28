@@ -14,14 +14,14 @@ from spaceproof.engine import save_report
 from spaceproof.findings import Findings
 from spaceproof.report import LABELS, describe, error_message, visible
 
-INK = "#182537"
-MUTED = "#53657a"
-BLUE = "#205ebc"
+INK = "#1a1a1a"
+MUTED = "#626262"
+ACTION = "#242424"
 BG = "#ffffff"
-LINE = "#d8e0ea"
-SOFT = "#f1f5fb"
-AMBER = "#a04419"
-GREEN = "#146047"
+LINE = "#dedede"
+SOFT = "#f4f4f4"
+ERROR = "#922626"
+GREEN = "#226140"
 
 
 def set_dpi():
@@ -93,17 +93,17 @@ class Window:
         self.save_button.configure(state="disabled")
         self.progress["value"] = 0
         self.progress.grid_remove()
-        self.status.configure(text=self.t("Ready to compare", "等待核对"), fg=MUTED)
+        self.status.configure(text=self.t("Ready", "尚未核对"), fg=MUTED)
         self.show(
             self.t(
-                "Choose the original folder and its copy. SpaceProof compares file contents and relative paths, including empty folders.",
-                "选择原件和副本所在的两个文件夹。SpaceProof 将逐字节核对文件内容，并检查相对路径和空文件夹。",
+                "Compares file contents byte by byte and checks relative paths, including empty folders.",
+                "逐字节核对文件内容，同时检查相对路径和空文件夹。",
             )
         )
         self.footer.configure(
             text=self.t(
-                "The files you select stay untouched. Keep an independent backup.",
-                "核对过程中不会改动文件。请保留独立备份。",
+                "Keep a separate backup of the originals.",
+                "请保留独立备份。",
             )
         )
         self.empty.grid()
@@ -129,48 +129,49 @@ class Window:
             foreground=INK,
             background=BG,
             bordercolor=LINE,
-            focuscolor=BLUE,
+            focuscolor=ACTION,
         )
         style.configure("Muted.TLabel", font=self.minor, foreground=MUTED)
         style.configure(
             "TButton",
             padding=(u(11), u(6)),
             relief="flat",
-            background="#fafbfd",
-            lightcolor="#fafbfd",
-            darkcolor="#fafbfd",
-            bordercolor="#bfccdd",
+            background="#f5f5f5",
+            lightcolor="#f5f5f5",
+            darkcolor="#f5f5f5",
+            bordercolor="#c9c9c9",
             width=0,
         )
         style.map(
             "TButton",
-            background=[("disabled", SOFT), ("active", "#e9effc")],
-            foreground=[("disabled", "#8c99a8"), ("active", BLUE)],
+            background=[("disabled", SOFT), ("active", "#e8e8e8")],
+            foreground=[("disabled", "#898989"), ("active", ACTION)],
         )
         style.configure(
             "Start.TButton",
             font=self.bold,
             padding=(u(20), u(7)),
-            background=BLUE,
+            background=ACTION,
             foreground="white",
-            bordercolor=BLUE,
-            lightcolor=BLUE,
-            darkcolor=BLUE,
+            focuscolor="white",
+            bordercolor=ACTION,
+            lightcolor=ACTION,
+            darkcolor=ACTION,
         )
         style.map(
             "Start.TButton",
-            background=[("disabled", "#8caada"), ("active", "#194b98")],
+            background=[("disabled", "#838383"), ("active", "#404040")],
             foreground=[("disabled", "white"), ("active", "white")],
         )
         style.configure(
             "TEntry",
             padding=(u(9), u(6)),
             fieldbackground=BG,
-            bordercolor="#bfccdd",
+            bordercolor="#c9c9c9",
             lightcolor=BG,
             darkcolor=BG,
         )
-        style.map("TEntry", bordercolor=[("focus", BLUE)])
+        style.map("TEntry", bordercolor=[("focus", ACTION)])
         style.configure("TCombobox", padding=(u(8), u(6)), arrowcolor=MUTED)
         style.map(
             "TCombobox",
@@ -200,14 +201,14 @@ class Window:
         )
         style.map(
             "Treeview",
-            background=[("selected", "#dbeaff")],
-            foreground=[("selected", "#123c74")],
+            background=[("selected", "#dfdfdf")],
+            foreground=[("selected", "#131313")],
         )
         style.configure(
             "Horizontal.TProgressbar",
-            background=BLUE,
-            lightcolor=BLUE,
-            darkcolor=BLUE,
+            background=ACTION,
+            lightcolor=ACTION,
+            darkcolor=ACTION,
             troughcolor=SOFT,
             bordercolor=SOFT,
             thickness=u(4),
@@ -274,7 +275,7 @@ class Window:
             form,
             text=t(
                 "Use new output files outside both folders.",
-                "请把报告和进度另存到两个目录之外的新文件。",
+                "报告和进度须保存为新文件，放在两个目录之外。",
             ),
             style="Muted.TLabel",
         )
@@ -316,7 +317,7 @@ class Window:
         self.empty = ttk.Frame(frame)
         self.empty.grid(row=5, column=0, sticky="nsew")
         self.idle = tk.Canvas(
-            self.empty, background="#f6f8fc", highlightthickness=0, width=1, height=1
+            self.empty, background="#fafafa", highlightthickness=0, width=1, height=1
         )
         self.idle.pack(fill="both", expand=True)
         self.idle.bind("<Configure>", self.draw_empty)
@@ -337,7 +338,7 @@ class Window:
             padx=u(12),
             pady=u(8),
             wrap="word",
-            selectbackground="#bbd9ff",
+            selectbackground="#d8d8d8",
             state="disabled",
             borderwidth=0,
         )
@@ -371,13 +372,15 @@ class Window:
             message = self.t("Checking both folders…", "正在核对两个文件夹…")
         elif self.last_report:
             if self.last_report["status"] == "review":
-                message = self.t("Some results need review", "未能逐一确认所有文件一致")
+                message = self.t("Some results need review", "部分文件有待复核")
             else:
                 message = LABELS[self.t("en", "zh")][
                     "partial" if self.last_report["status"] == "incomplete" else "clean"
                 ]
         else:
-            message = self.t("Choose the two folders above", "请在上方选择两个文件夹")
+            message = self.t(
+                "Select the original folder and its copy", "选择原件目录和副本目录"
+            )
         if h > u(127):
             y -= u(17)
             for side in (-1, 1):
@@ -397,11 +400,11 @@ class Window:
                     y + u(21),
                     a,
                     y + u(21),
-                    fill="#e6effe",
-                    outline="#527dba",
+                    fill="#ebebeb",
+                    outline="#737373",
                     width=u(2),
                 )
-                canvas.create_line(a, y - u(7), b, y - u(7), fill="#527dba", width=u(2))
+                canvas.create_line(a, y - u(7), b, y - u(7), fill="#737373", width=u(2))
             if self.last_report and self.last_report["status"] == "verified":
                 for sy in (-1, 1):
                     canvas.create_line(
@@ -436,9 +439,9 @@ class Window:
 
     def toggle_options(self):
         self.more.configure(
-            text=self.t("−  Disable reports and resume", "−  关闭报告与续验")
+            text=self.t("−  Disable reports and checkpoints", "−  停用报告和进度")
             if self.options.get()
-            else self.t("+  Reports and resume", "+  报告与续验")
+            else self.t("+  Reports and checkpoints", "+  报告和进度")
         )
         for widget in self.optional:
             if self.options.get():
@@ -517,7 +520,7 @@ class Window:
         self.reset_result()
         if not src or not dst:
             self.status.configure(
-                text=self.t("Select both folders", "请选择两个文件夹"), fg="#993d16"
+                text=self.t("Select both folders", "请选择两个文件夹"), fg=ERROR
             )
             self.entries[0 if not src else 1].focus_set()
             return
@@ -533,7 +536,7 @@ class Window:
         self.cancel.pack(side="left", padx=self.unit(9))
         self.draw_empty()
         self.progress.grid()
-        self.status.configure(text=self.t("Scanning…", "扫描中…"), fg=BLUE)
+        self.status.configure(text=self.t("Scanning…", "扫描中…"), fg=ACTION)
         self.show("")
         opts = dict(
             report=report or None,
@@ -602,7 +605,7 @@ class Window:
         if result is None:
             self.draw_empty()
             self.status.configure(
-                text=self.t("Could not finish", "未完成核对"), fg="#983217"
+                text=self.t("Could not finish", "未完成核对"), fg=ERROR
             )
             self.show(error)
             return
@@ -628,7 +631,7 @@ class Window:
         count = result["counts"]
         words = LABELS[t("en", "zh")]
         title = {
-            "verified": t("File contents match", "普通文件内容一致"),
+            "verified": t("Verified", "核对通过"),
             "different": t("Differences found", "发现差异"),
             "review": t("Review needed", "需要复核"),
             "incomplete": t("Incomplete check", "核对未完成"),
@@ -640,9 +643,7 @@ class Window:
             fresh += f" / {result['source_files']:,}"
         matched = t(f"{fresh} files matched", f"内容一致 {fresh} 个文件")
         if self.zh and state != "incomplete" and not count["resumed"]:
-            matched = (
-                f"{result['source_files']:,} 个文件中，{count['matched']:,} 个内容一致"
-            )
+            matched = f"{count['matched']:,} / {result['source_files']:,} 个文件一致"
         if not result["source_files"] and state == "review":
             matched = t("No regular files in the original", "原件目录中没有普通文件")
         if count["resumed"]:
@@ -651,7 +652,7 @@ class Window:
                 f"本次核对一致 {fresh} 个     沿用 {count['resumed']:,} 个",
             )
         self.status.configure(
-            text=f"{title}     {matched}", fg=GREEN if state == "verified" else AMBER
+            text=f"{title}     {matched}", fg=ERROR if state == "incomplete" else INK
         )
         self.progress["value"] = 100 if state != "incomplete" else 0
         self.save_button.configure(state="normal")
@@ -708,7 +709,7 @@ class Window:
                 "end",
                 self.t(
                     "Pick the saved progress file under Resume from to reuse matches.\n",
-                    "在“读取进度”中选择进度文件，续验时可沿用已完成的结果。\n",
+                    "在“读取进度”中选择已有的进度文件可继续核对。\n",
                 ),
             )
         for path in self.written:

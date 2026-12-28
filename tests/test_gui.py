@@ -47,7 +47,7 @@ class Desktop(unittest.TestCase):
         result = self.compare()
         preview = w.details.get("1.0", "end")
         self.assertIn("内容不一致 1", preview)
-        self.assertIn("仅目标存在 501", preview)
+        self.assertIn("仅在副本中 501", preview)
         self.assertIn("first", preview)
         browser = w.findings
         self.assertEqual(len(browser.matches), 502)
