@@ -2,6 +2,8 @@
 
 from html import escape
 
+from .plan import byte_label, recopy_indices
+
 LABELS = {
     "en": {
         "verified": "All regular files match",
@@ -33,7 +35,6 @@ LABELS = {
         "why": "Details",
         "clean": "No path differences recorded.",
         "partial": "Comparison incomplete. Run a fresh check before relying on these results.",
-        "guidance": "Check the paths, copy missing or damaged files again and rerun without a checkpoint.",
         "issue": "Finding",
     },
     "zh": {
@@ -66,7 +67,6 @@ LABELS = {
         "why": "说明",
         "clean": "未发现路径差异。",
         "partial": "核对未完成。请重新核对。",
-        "guidance": "检查路径，重新复制缺失或损坏的文件，再从头核对。",
         "issue": "结果",
     },
 }
@@ -83,8 +83,28 @@ def explain(
     unsafe_name=False,
     side=None,
     candidate="",
+    candidate_differs=False,
+    same_content_at="",
 ):
     zh = lang == "zh"
+    if same_content_at and kind == "missing":
+        return (
+            f"副本中的 {same_content_at} 与原件逐字节一致。请核对文件名或位置。"
+            if zh
+            else f"Identical bytes at {same_content_at} in the copy. Check the name and location."
+        )
+    if same_content_at and kind == "extra":
+        return (
+            f"与原件中的 {same_content_at} 逐字节一致，路径不同。"
+            if zh
+            else f"Identical bytes at {same_content_at} in the original, under a different path."
+        )
+    if kind == "missing" and candidate_differs:
+        return (
+            f"副本中有写法相近的 {candidate}，但文件内容不同。"
+            if zh
+            else f"The similarly named {candidate} in the copy has different contents."
+        )
     if kind == "missing" and candidate:
         return (
             f"可能仅大小写或字符编码形式不同。请核对 {candidate}，尚未验证内容。"
@@ -155,6 +175,14 @@ def explain(
     return text
 
 
+def finding_label(item, lang):
+    if item.get("same_content_at"):
+        if item["kind"] == "missing":
+            return "副本在其他位置" if lang == "zh" else "Found elsewhere"
+        return "与异名原件相同" if lang == "zh" else "Matches original"
+    return LABELS[lang][item["kind"]]
+
+
 def describe(item, lang):
     """Rebuild a finding in the current UI language from its recorded facts."""
     fields = {k: v for k, v in item.items() if k not in {"path", "kind", "detail"}}
@@ -196,7 +224,23 @@ def notes(result, lang):
     if warning := disk_note(result, lang):
         notes.append(warning)
     if result["status"] == "different":
-        notes.append(words["guidance"])
+        selected = recopy_indices(result)
+        if selected:
+            amount = byte_label(
+                sum(result["issues"][i]["source_bytes"] for i in selected), lang == "zh"
+            )
+            n = len(selected)
+            notes.append(
+                f"补拷清单共 {n:,} 个文件，原件合计 {amount}。请先确认保留哪个版本，再重新核对。"
+                if lang == "zh"
+                else f"Review {n:,} {'file' if n == 1 else 'files'} for recopy ({amount} in the original). Choose which version to keep before comparing again."
+            )
+        else:
+            notes.append(
+                "请核对路径和文件类型，再从头核对。"
+                if lang == "zh"
+                else "Check names, locations and file types, then compare again."
+            )
     notes.extend((words["safety"], words["scope"]))
     return notes
 
@@ -224,6 +268,9 @@ def error_message(exc, lang):
             "Choose separate, non-nested folders.": "请选择两个不同且互不嵌套的文件夹。",
             "Expected a regular directory, not a link or special file": "请选择普通文件夹。",
             "Choose an existing directory outside both trees": "请将文件保存在两个核对目录之外。",
+            "Use .txt for the file list.": "清单文件名应以 .txt 结尾。",
+            "Invalid file list.": "清单中有无法补拷的项目，请重新核对。",
+            "No files to list.": "目前没有可列入清单的文件。",
             "Use .html or .json for the report.": "报告文件名应以 .html 或 .json 结尾。",
             "Choose a separate .jsonl checkpoint file.": "请选择新的 .jsonl 进度文件。",
             "Expected a checkpoint file": "请选择普通进度文件。",
@@ -250,6 +297,20 @@ section{border-block:1px solid #d2d2d2;padding:12px 0;gap:6px 24px}
 section span{color:#494949;font-size:14px}
 section strong{font-size:18px;color:#232323;margin-left:6px}
 h2{font-size:19px;margin:20px 0 8px}
+#recopy{margin:0 6px 0 0;accent-color:#222;vertical-align:middle}
+label{font-size:14px;cursor:pointer;vertical-align:middle}
+#recopy:checked~table .other{display:none}
+h2 .limited{display:none}
+#recopy:checked~h2 .limited{display:inline}
+#recopy:checked~h2 .all{display:none}
+@media screen{#recopy~h2{display:inline-block;margin-right:24px;order:-1}
+#recopy,label{position:relative;top:-2px}
+main{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:4px}
+main>h1,main>section,main>dl,main>table{flex:0 0 100%;min-width:0}
+main>h1,main>section,main>dl{order:-2}
+#recopy~h2{margin-bottom:8px}
+label{margin:0 0 10px}
+}
 table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px}
 th,td{padding:10px 12px;text-align:left;overflow-wrap:anywhere;vertical-align:top;border-bottom:1px solid #dedede}
 th{background:#f4f4f4;color:#393939;font-weight:600;position:sticky;top:0}
@@ -264,6 +325,7 @@ footer{margin-top:20px}footer p{margin:5px 0}footer p:first-child{color:#303030;
 }
 @media print{
   @page{margin:14mm}
+  #recopy,label{display:none}
   body{padding:0;font-size:10pt}th{position:static}td,th{padding:5pt}
   table,bdi,dd,time,footer,section span{font-size:9pt}h1{font-size:17pt}h2{break-after:avoid}
 }
@@ -292,13 +354,27 @@ def render(result, lang):
         f"<span>{label}<strong>{value:,}</strong></span>" for label, value in totals
     )
     warnings = "".join(f"<p>{safe(n)}</p>" for n in notes(result, lang))
-    rows = "".join(
-        f"<tr><td><bdi>{safe(row['path'])}</bdi></td><td>{words[row['kind']]}</td>"
-        f"<td>{safe(describe(row, lang))}</td></tr>"
-        for row in result["issues"]
-    )
+    selected = set(recopy_indices(result))
+
+    def entry(i, row):
+        tag = '<tr class="other">' if selected and i not in selected else "<tr>"
+        return (
+            f"{tag}<td><bdi>{safe(row['path'])}</bdi></td><td>{finding_label(row, lang)}</td>"
+            f"<td>{safe(describe(row, lang))}</td></tr>"
+        )
+
+    rows = "".join(entry(i, row) for i, row in enumerate(result["issues"]))
+    title = f"{words['table']} ({len(result['issues']):,})"
+    header = f"<h2>{title}</h2>"
+    if selected and len(selected) < len(result["issues"]):
+        prompt = "只看补拷清单" if lang == "zh" else "Show recopy list only"
+        subset = "补拷清单" if lang == "zh" else "Recopy list"
+        header = (
+            f'<input type="checkbox" id="recopy" autocomplete="off"><label for="recopy">{prompt}</label>'
+            f'<h2><span class="all">{title}</span><span class="limited">{subset} ({len(selected):,})</span></h2>'
+        )
     findings = (
-        f"<h2>{words['table']} ({len(result['issues']):,})</h2>"
+        f"{header}"
         f"<table><thead><tr><th>{words['path']}</th><th>{words['issue']}</th>"
         f"<th>{words['why']}</th></tr></thead><tbody>{rows}</tbody></table>"
         if rows

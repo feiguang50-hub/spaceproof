@@ -7,7 +7,7 @@ import sys
 import threading
 
 from . import __version__, verify
-from .report import LABELS, error_message, notes, visible
+from .report import LABELS, error_message, finding_label, notes, visible
 
 
 def main(argv=None):
@@ -25,6 +25,11 @@ def main(argv=None):
         "--report",
         metavar="NEW.html",
         help="New .html or .json file outside both trees",
+    )
+    parser.add_argument(
+        "--recopy-list",
+        metavar="NEW.txt",
+        help="Write relative file paths to review for recopy, only when available",
     )
     parser.add_argument(
         "--checkpoint", metavar="NEW.jsonl", help="Write progress to a new checkpoint"
@@ -72,6 +77,7 @@ def main(argv=None):
             checkpoint=args.checkpoint,
             resume=args.resume,
             report=args.report,
+            recopy_list=args.recopy_list,
             lang=args.lang,
             cancel=cancel,
             progress=progress,
@@ -97,7 +103,11 @@ def main(argv=None):
             if count or kind == "matched":
                 print(f"  {words[kind]}  {count:,}")
         for item in result["issues"][:15]:
-            print(visible(f"{words[item['kind']]} · {item['path']} · {item['detail']}"))
+            print(
+                visible(
+                    f"{finding_label(item, args.lang)} · {item['path']} · {item['detail']}"
+                )
+            )
         if len(result["issues"]) > 15:
             print(
                 "… 使用 --report 查看全部"
@@ -108,6 +118,19 @@ def main(argv=None):
             print(line)
         if args.report:
             print(visible(args.report))
+        if args.recopy_list:
+            listing = result["recopy_list"]
+            if listing:
+                print(
+                    ("补拷清单  " if args.lang == "zh" else "Recopy list  ")
+                    + visible(listing)
+                )
+            else:
+                print(
+                    "未生成补拷清单。"
+                    if args.lang == "zh"
+                    else "No recopy list written."
+                )
     return {"verified": 0, "different": 1, "incomplete": 2, "review": 3}[status]
 
 

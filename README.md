@@ -6,19 +6,21 @@ Compare two folders byte by byte. SpaceProof lists missing, extra and changed fi
 
 ![A file with the same size on both sides but different contents](docs/desktop-en.png)
 
-In this test, both copies of `DSC_0084.NEF` are 1,445,984 bytes. The first difference is at offset 65,536. [View the report](docs/report-en.png)
+Seven path differences left four files to review for recopy. One pair had identical bytes under different names. Both copies of `DSC_0084.NEF` are 1,445,984 bytes. The first difference is at offset 65,536. [View the report](docs/report-en.png)
 
 ## Windows
 
-1. Wait for the copy to finish, pause sync and open `SpaceProof.exe`.
-2. Select the original folder and its copy, for example `E:\DCIM` and `F:\Trip\DCIM`. Use **Swap folders** if they are reversed. Click **Compare folders** or press **Ctrl+Enter**.
-3. Select a row for details. Click a column heading to sort by finding, path or file size. **Ctrl+F** searches paths.
-4. To list missing files, choose **Missing from copy**, then **Select all** and **Copy paths**. In the table, **Ctrl+A** and **Ctrl+C** copy every matching path across all pages, one per line.
-5. **Save report…** writes all findings to an HTML file, including rows hidden by your filter.
+1. Wait for copying to finish, pause sync and open `SpaceProof.exe`. Drop two folders from Explorer or paste their paths. Use **Swap folders** if the order is reversed.
+2. Click **Compare folders** or press **Ctrl+Enter**. Select a row for details. **Locate original** and **Locate copy** select the files in Explorer. Use **Ctrl+F** to search and the column headings to sort.
+3. **Recopy list** groups missing, changed, shorter and longer files. Save the list as text to get the original paths across all matching pages in the current sort order. Check which version to keep before replacing files.
+4. **Other paths** puts two names for the same content side by side. Copy the pairs into a spreadsheet. A different path still counts as a difference, but confirmed pairs stay off the recopy list.
+5. Once you have handled the differences, **Compare again** reads both sides from scratch. It ignores checkpoints and writes no new reports or progress files.
+
+**Save report…** includes all findings. The recipient can filter the report to the recopy list and print it in a browser. In the desktop table, **Ctrl+A** and **Ctrl+C** copy matches across all pages. **Folders & settings** shows both full paths. **Back to results** keeps your filter.
+
+An incomplete check never produces a recopy list. Review empty folders, extra files, conflicts and ambiguous names separately. SpaceProof never copies, renames or deletes files.
 
 Two drive letters can share a disk. SpaceProof checks the [Windows volume mapping](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-ioctl_volume_get_volume_disk_extents) and warns when a disk failure could affect both copies, even if every file matches. For different Windows volumes, `shared_disks` in the JSON report lists common disk numbers or `null` if the mapping is unavailable. An empty list does not prove the copies are physically independent.
-
-On a short screen, the results use the space occupied by the folder fields. **Folders & settings** shows both full paths. **Back to results** keeps your filter.
 
 For a long run, open **Reports and checkpoints** before starting and set a new progress file. After stopping, select that file under **Resume from** to continue. Leave the field empty for a fresh comparison.
 
@@ -37,11 +39,14 @@ For a permanent command, install with `python -m pip install .` in a virtual env
 spaceproof "Originals" "Copy" --checkpoint first.jsonl
 spaceproof "Originals" "Copy" --resume first.jsonl --checkpoint second.jsonl
 spaceproof "Originals" "Copy" --json --report full.json
+spaceproof "Originals" "Copy" --recopy-list review.txt
 ~~~
 
 Ctrl+C stops the check. Checkpoints record completed matches. A file interrupted mid-read starts over next time. `--resume` skips previous matches if their identities, sizes and timestamps still agree. These checks can miss edits. Omit `--resume` to read all files again.
 
-Reports and checkpoints include file paths. Choose new filenames outside both folders. Use `--lang zh` for Chinese output.
+`--recopy-list` writes one relative path per line in UTF-8. When there are no eligible files, nothing is written and `recopy_list` in the JSON output is `null`.
+
+Reports, lists and checkpoints include file paths. Choose new filenames outside both folders. Use `--lang zh` for Chinese output.
 
 ## Exit codes
 
@@ -54,7 +59,7 @@ Reports and checkpoints include file paths. Choose new filenames outside both fo
 
 ## Scope and limits
 
-- Compares exact relative paths, including empty directories. A case or Unicode spelling hint is only a lead. It never certifies renamed files. Identified hard links to originals are flagged.
+- Compares exact relative paths, including empty directories. When a nonzero size occurs exactly once among missing files and once among extra files, SpaceProof compares that pair byte by byte. The JSON field `same_content_at` records a confirmed match at a different path. Ties are left unpaired. A case or Unicode spelling hint alone does not establish equal contents. Identified hard links to originals are flagged.
 - Reads file data in 1 MiB blocks. Memory for inventories and issues grows with the number of paths. A full match reads the entire data set on both sides.
 - Skips links, special files, Windows reparse points and offline entries, and detected crossings to other devices. Use separate, non-nested folders on trusted, stable storage. Online storage may download data when read.
 - On Windows, a trailing dot, trailing space or reserved name can cause the system to open a different file. SpaceProof skips these entries and marks the check incomplete. Inspect them on a system that preserves the exact names before relying on the copy.

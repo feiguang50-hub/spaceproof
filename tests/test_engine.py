@@ -160,6 +160,24 @@ class Verification(unittest.TestCase):
             next(i for i in issues if i["kind"] == "missing")["candidate"], "IMG"
         )
 
+        self.assertTrue(any(row.get("candidate_differs") for row in issues))
+
+    def test_secondary_read_failure_withholds_pair_and_list(self):
+        (self.a / "first.jpg").write_bytes(b"original")
+        (self.b / "second.jpg").write_bytes(b"original")
+        listing = self.folder / "planned.txt"
+        for problem in [OSError(), engine._Unstable()]:
+            with (
+                self.subTest(problem=type(problem)),
+                patch.object(engine, "_compare", side_effect=problem),
+            ):
+                result = self.check("incomplete", recopy_list=listing)
+                self.assertFalse(
+                    any("same_content_at" in row for row in result["issues"])
+                )
+                self.assertIsNone(result["recopy_list"])
+                self.assertFalse(listing.exists())
+
     def test_empty_source_needs_review(self):
         self.check("review")
 
@@ -378,6 +396,93 @@ class Verification(unittest.TestCase):
         self.assertIn("A&amp;B", html)
         self.assertIn("副本较短", html)
 
+    def test_renamed_data_stays_a_path_difference(self):
+        from spaceproof.plan import recopy_indices
+
+        (self.a / "before.nef").write_bytes(b"image")
+        (self.b / "new").mkdir()
+        (self.b / "new" / "after.nef").write_bytes(b"image")
+        result = self.check("different", lang="zh")
+        rows = {i["path"]: i for i in result["issues"]}
+        self.assertEqual(rows["before.nef"]["same_content_at"], "new/after.nef")
+        self.assertEqual(rows["new/after.nef"]["same_content_at"], "before.nef")
+        self.assertIn("逐字节一致", rows["before.nef"]["detail"])
+        self.assertEqual(result["counts"]["matched"], 0)
+        self.assertEqual(recopy_indices(result), [])
+        self.assertEqual(result["counts"]["extra"], 2)
+        self.assertEqual(result["counts"]["missing"], 1)
+
+    def test_equal_size_is_not_a_move_and_ambiguous_pairs_are_skipped(self):
+        from spaceproof.plan import recopy_indices
+
+        (self.a / "one").write_bytes(b"abc")
+        (self.b / "two").write_bytes(b"abd")
+        result = self.check("different")
+        self.assertFalse(any("same_content_at" in i for i in result["issues"]))
+        self.assertEqual(recopy_indices(result), [0])
+        (self.b / "third").write_bytes(b"abc")
+        (self.a / "zero").touch()
+        (self.b / "empty").touch()
+        with patch.object(engine, "_compare", side_effect=AssertionError):
+            result = self.check("different")
+        self.assertFalse(any("same_content_at" in i for i in result["issues"]))
+
+    def test_file_list_skips_extra_ambiguous_and_conflicted_paths(self):
+        from spaceproof.plan import recopy_indices
+
+        self.pair("cut", b"whole", b"wh")
+        self.pair("change", b"123", b"456")
+        self.pair("long", b"a", b"ab")
+        self.pair("keep")
+        (self.a / "folder").mkdir()
+        (self.a / "folder" / "zero").touch()
+        (self.b / "other").touch()
+        (self.a / "case").write_bytes(b"1")
+        (self.b / "CASE").write_bytes(b"22")
+        (self.a / "block").mkdir()
+        (self.a / "block" / "child").touch()
+        (self.b / "block").touch()
+        result = self.check("different")
+        expected = ["change", "cut", "long", "folder/zero"]
+        self.assertEqual(
+            [result["issues"][i]["path"] for i in recopy_indices(result)], expected
+        )
+        output = self.folder / "list.txt"
+        engine.save_list(result, output)
+        self.assertEqual(output.read_bytes(), ("\n".join(expected) + "\n").encode())
+        with self.assertRaises(FileExistsError):
+            engine.save_list(result, output)
+        with self.assertRaises(ValueError):
+            engine.save_list(result, self.a / "out.txt")
+        with self.assertRaises(ValueError):
+            engine.save_list(result, self.folder / "out.cmd")
+        subset = self.folder / "subset.txt"
+        indices = recopy_indices(result)
+        engine.save_list(result, subset, indices=[indices[2], indices[0]])
+        self.assertEqual(subset.read_bytes(), b"long\nchange\n")
+        with self.assertRaises(ValueError):
+            engine.save_list(result, self.folder / "out.txt", indices=[-1])
+        result["status"] = "incomplete"
+        self.assertEqual(recopy_indices(result), [])
+        with self.assertRaises(ValueError):
+            engine.save_list(result, self.folder / "partial.txt")
+
+    def test_cancel_during_relocation_never_suggests_recopy(self):
+        from spaceproof.plan import recopy_indices
+
+        (self.a / "one").write_bytes(b"abc")
+        (self.b / "two").write_bytes(b"abc")
+        cancel = threading.Event()
+
+        def interrupt(event):
+            if event["phase"] == "locate":
+                cancel.set()
+
+        result = self.check("incomplete", progress=interrupt, cancel=cancel)
+        self.assertTrue(result["cancelled"])
+        self.assertFalse(any("same_content_at" in i for i in result["issues"]))
+        self.assertEqual(recopy_indices(result), [])
+
     def test_cli_json_and_exit_codes(self):
         def run(code, status, *extra):
             result = subprocess.run(
@@ -390,13 +495,22 @@ class Verification(unittest.TestCase):
             self.assertEqual(doc["status"], status)
             return doc
 
-        run(3, "review")
+        listing = self.folder / "missing.txt"
+        empty = run(3, "review", "--recopy-list", listing)
+        self.assertIsNone(empty["recopy_list"])
+        self.assertFalse(listing.exists())
         self.pair()
         report = self.folder / "out.json"
         doc = run(0, "verified", "--report", report)
         self.assertEqual(json.loads(report.read_bytes()), doc)
         run(2, "incomplete", "--report", report)
         (self.a / "missing").touch()
+        doc = run(1, "different", "--recopy-list", listing)
+        self.assertEqual(Path(doc["recopy_list"]), listing.resolve())
+        self.assertEqual(listing.read_bytes(), b"missing\n")
+        run(2, "incomplete", "--recopy-list", listing)
+        run(2, "incomplete", "--recopy-list", self.a / "list.txt")
+        self.assertFalse((self.a / "list.txt").exists())
         run(1, "different")
 
 

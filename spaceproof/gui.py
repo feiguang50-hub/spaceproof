@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.font import nametofont
 
 from spaceproof import verify
-from spaceproof.engine import save_report
+from spaceproof.engine import save_list, save_report
 from spaceproof.findings import Findings
 from spaceproof.report import LABELS, describe, disk_note, error_message, visible
 
@@ -51,17 +51,34 @@ class Window:
             root.iconphoto(True, self.mark)
         root.configure(bg=BG)
         width = min(self.unit(946), root.winfo_screenwidth() - 28)
-        self.result_height = self.unit(726)
+        self.result_height = None
         self.layout_mode = None
+        self.drop_enabled = False
         root.geometry(f"{width}x{self.unit(245)}")
         self.render()
+        if sys.platform == "win32":
+            try:
+                from . import _winshell
+
+                self.drop_enabled = _winshell.install(root, self.receive_folders)
+            except (AttributeError, OSError, tk.TclError, ValueError):
+                # Browse and paste are still available if the shell extension is unavailable.
+                self.drop_enabled = False
+            if self.drop_enabled:
+                self.footer.configure(text=self.ready_text())
         for field in self.paths[:2]:
             field.trace_add("write", self.reset_result)
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.bind("<Control-f>", self.find)
         root.bind("<Control-s>", lambda event: self.save())
         root.bind("<Escape>", self.escape)
-        root.bind("<Control-Return>", lambda event: self.start())
+        root.bind(
+            "<Control-Return>",
+            lambda event: self.start(
+                fresh=self.layout_mode in ("results", "message")
+                and bool(self.last_report)
+            ),
+        )
 
     def unit(self, value):
         return round(value * self.scale)
@@ -98,14 +115,54 @@ class Window:
         self.progress.grid_remove()
         self.status.configure(text="", fg=MUTED)
         self.show("")
-        self.footer.configure(
-            text=self.t(
-                "Compares file contents and relative paths, including empty folders. Ctrl+Enter to start.",
-                "逐字节核对文件，同时检查相对路径和空文件夹。按 Ctrl+Enter 开始。",
-            )
-        )
+        self.footer.configure(text=self.ready_text())
         if not starting:
             self.layout("ready")
+
+    def ready_text(self):
+        if self.drop_enabled:
+            return self.t(
+                "Drop folders here or paste their paths. Files are compared byte by byte and left unchanged.",
+                "可以拖入文件夹，也可以粘贴路径。逐字节核对，不会改动原件或副本。",
+            )
+        return self.t(
+            "Compares file contents and relative paths, including empty folders. Ctrl+Enter to start.",
+            "逐字节核对文件，同时检查相对路径和空文件夹。按 Ctrl+Enter 开始。",
+        )
+
+    def receive_folders(self, names, y=None):
+        if (
+            self.running
+            or self.closing
+            or (self.last_report and self.layout_mode != "settings")
+        ):
+            return
+        if len(names) not in (1, 2) or not all(Path(p).is_dir() for p in names):
+            self.footer.configure(
+                text=self.t(
+                    "Drop one or two folders. Individual files cannot be compared here.",
+                    "请拖入一个或两个文件夹。这里不接受单个文件。",
+                )
+            )
+            self.layout(self.layout_mode, resize=True)
+            return
+        index = 0
+        if len(names) == 1:
+            # Aim at a field to replace it, or drop anywhere to fill the next empty field.
+            index = int(bool(self.paths[0].get()) and not self.paths[1].get())
+            if y is not None:
+                for n, entry in enumerate(self.entries[:2]):
+                    top = entry.winfo_rooty() - self.root.winfo_rooty()
+                    if top <= y < top + entry.winfo_height():
+                        index = n
+                        break
+        for i, name in enumerate(names, index):
+            self.paths[i].set(str(name))
+            self.entries[i].xview_moveto(1.0)
+        if all(p.get() for p in self.paths[:2]):
+            self.start_button.focus_set()
+        else:
+            self.entries[1 - index].focus_set()
 
     def swap_folders(self):
         if self.running:
@@ -169,6 +226,33 @@ class Window:
             foreground=[("disabled", "white"), ("active", "white")],
         )
         style.configure(
+            "Tab.TButton",
+            padding=(u(10), u(6)),
+            bordercolor=BG,
+            background=BG,
+            lightcolor=BG,
+            darkcolor=BG,
+            foreground=MUTED,
+        )
+        style.map(
+            "Tab.TButton", background=[("active", SOFT)], bordercolor=[("active", LINE)]
+        )
+        style.configure(
+            "Chosen.TButton",
+            padding=(u(10), u(6)),
+            font=self.bold,
+            background="#e5edf3",
+            foreground="#18394e",
+            lightcolor="#e5edf3",
+            darkcolor="#e5edf3",
+            bordercolor="#bed0dc",
+        )
+        style.map(
+            "Chosen.TButton",
+            background=[("active", "#dce7ef")],
+            foreground=[("active", "#18394e")],
+        )
+        style.configure(
             "TEntry",
             padding=(u(9), u(6)),
             fieldbackground=BG,
@@ -206,7 +290,7 @@ class Window:
         )
         style.map(
             "Treeview",
-            background=[("selected", "#dfdfdf")],
+            background=[("selected", "#dce7ef")],
             foreground=[("selected", "#131313")],
         )
         style.configure(
@@ -245,14 +329,24 @@ class Window:
             padx=u(8),
             anchor="w",
         ).pack(side="left")
-        ttk.Label(
+        self.caption = ttk.Label(
             head, text=t("Read-only comparison", "只读核对"), style="Muted.TLabel"
-        ).pack(side="left", padx=u(10))
+        )
         self.language = ttk.Button(head, text=t("中文", "English"), command=self.switch)
         self.language.pack(side="right")
         self.panel_switch = ttk.Button(head, command=self.toggle_panel)
         self.panel_save = ttk.Button(
             head, text=t("Save report…", "另存报告…"), command=self.save
+        )
+        self.save_button = self.panel_save
+        self.panel_retry = ttk.Button(
+            head,
+            text=t("Compare again", "从头核对"),
+            style="Start.TButton",
+            command=lambda: self.start(fresh=True),
+        )
+        self.cancel = ttk.Button(
+            head, text=t("Stop", "停止"), command=self.stop.set, state="disabled"
         )
         self.pair = ttk.Label(frame, style="Muted.TLabel", width=1)
         self.pair.grid(row=1, column=0, sticky="ew", pady=(0, gap))
@@ -303,24 +397,11 @@ class Window:
             style="Start.TButton",
             command=self.start,
         )
-        self.start_button.pack(side="left")
-        self.save_button = ttk.Button(
-            actions,
-            text=t("Save report…", "另存报告…"),
-            command=self.save,
-            state="disabled",
-        )
-        swap = ttk.Button(
+        self.swap = ttk.Button(
             actions, text=t("Swap folders", "交换目录"), command=self.swap_folders
         )
-        swap.pack(side="left", padx=(u(9), 0))
-        self.controls.append(swap)
-        self.save_button.pack(side="left", padx=u(9))
-        self.cancel = ttk.Button(
-            actions, text=t("Stop", "停止"), command=self.stop.set, state="disabled"
-        )
+        self.controls.append(self.swap)
         self.more = ttk.Button(actions, command=self.change_options)
-        self.more.pack(side="right")
         self.controls.extend((self.start_button, self.more))
         self.progress = ttk.Progressbar(frame)
         self.progress.grid(row=3, column=0, sticky="ew")
@@ -332,12 +413,23 @@ class Window:
             frame, anchor="w", text="", bg=BG, fg=INK, font=(self.font[0], 12, "bold")
         )
         self.status.grid(row=4, column=0, sticky="ew", pady=gap)
-        self.findings = Findings(frame, t("en", "zh"), u, self.detail)
+        self.findings = Findings(frame, t("en", "zh"), u, self.detail, self.save_recopy)
         self.findings.grid(row=5, column=0, sticky="nsew")
         self.findings.grid_remove()
 
         self.tray = tray = ttk.Frame(frame)
         tray.grid(row=6, column=0, sticky="ew", pady=(gap, 0))
+        self.locators = []
+        self.locations = ttk.Frame(tray)
+        if sys.platform == "win32":
+            for i, name in enumerate(
+                (t("Locate original", "定位原件"), t("Locate copy", "定位副本"))
+            ):
+                btn = ttk.Button(
+                    self.locations, text=name, command=lambda i=i: self.locate(i)
+                )
+                btn.pack(fill="x", pady=(0, u(5)))
+                self.locators.append(btn)
         self.details = tk.Text(
             tray,
             font=self.font,
@@ -353,7 +445,7 @@ class Window:
             state="disabled",
             borderwidth=0,
         )
-        scroll = ttk.Scrollbar(tray, command=self.details.yview)
+        self.detail_scroll = scroll = ttk.Scrollbar(tray, command=self.details.yview)
         scroll.pack(side="right", fill="y")
         self.details.configure(yscrollcommand=scroll.set)
         self.details.pack(fill="both", expand=True)
@@ -377,7 +469,7 @@ class Window:
 
     def toggle_options(self):
         self.more.configure(
-            text=self.t("−  Disable reports and checkpoints", "−  停用报告和进度")
+            text=self.t("−  Turn off saved progress and report", "−  停用报告和进度")
             if self.options.get()
             else self.t("+  Reports and checkpoints", "+  报告和进度")
         )
@@ -396,38 +488,68 @@ class Window:
             self.layout("settings")
 
     def panels(self, mode):
-        # On short screens, give the results the space used by the folder form.
-        for widget in (self.panel_switch, self.panel_save):
+        if self.drop_enabled:
+            from . import _winshell
+
+            _winshell.enable(
+                self.root,
+                not self.running and (not self.last_report or mode == "settings"),
+            )
+        for widget in (
+            self.panel_switch,
+            self.panel_save,
+            self.panel_retry,
+            self.cancel,
+            self.start_button,
+            self.swap,
+            self.more,
+        ):
             widget.pack_forget()
         self.pair.grid_remove()
+        self.locations.pack_forget()
+        if self.locators and mode == "results":
+            self.locations.pack(
+                before=self.detail_scroll,
+                side="right",
+                padx=(self.unit(9), 0),
+                anchor="n",
+            )
         self.form.grid()
         self.actions.grid()
+        self.caption.pack_forget()
         if mode == "results":
             self.findings.grid()
         else:
             self.findings.grid_remove()
-        if not self.compact:
-            return
-        if mode == "running":
-            self.form.grid_remove()
-        if not self.last_report:
-            return
-        if mode == "settings":
-            self.panel_switch.configure(text=self.t("Back to results", "返回结果"))
+        if not self.last_report or mode == "settings":
+            self.caption.pack(side="left", padx=self.unit(10))
+            if mode == "running":
+                self.form.grid_remove()
+                self.actions.grid_remove()
+                self.cancel.pack(side="right", padx=(0, self.unit(8)))
+                self.show_pair()
+            else:
+                self.start_button.pack(side="right")
+                self.swap.pack(side="left")
+                self.more.pack(side="left", padx=(self.unit(8), 0))
+            if mode == "settings":
+                self.panel_switch.configure(text=self.t("Back to results", "返回结果"))
+                self.panel_switch.pack(side="right", padx=(0, self.unit(8)))
         else:
             self.form.grid_remove()
             self.actions.grid_remove()
             self.panel_switch.configure(text=self.t("Folders & settings", "目录与设置"))
-            self.panel_save.pack(side="right", padx=(0, self.unit(8)))
-            labels = []
-            for path in self.paths[:2]:
-                value = visible(path.get())
-                labels.append(
-                    value[:8] + "…" + value[-23:] if len(value) > 32 else value
-                )
-            self.pair.configure(text="   →   ".join(labels))
-            self.pair.grid()
-        self.panel_switch.pack(side="right", padx=(0, self.unit(8)))
+            for button in (self.panel_retry, self.panel_save, self.panel_switch):
+                button.pack(side="right", padx=(0, self.unit(8)))
+            self.show_pair()
+
+    def show_pair(self):
+        labels = []
+        for path in self.paths[:2]:
+            value = visible(path.get())
+            labels.append(value[:8] + "…" + value[-23:] if len(value) > 32 else value)
+        self.pair.configure(text="   →   ".join(labels))
+        self.pair.grid()
 
     def layout(self, mode, *, resize=False):
         """Fit the controls at startup. Only a list of differences needs a tall window."""
@@ -452,14 +574,16 @@ class Window:
         if mode == "results":
             # Let the user shrink the six-row table down to two visible rows.
             minimum = min(max_h, natural - self.unit(4 * 32))
-            height = min(max_h, max(self.result_height, minimum))
+            rows = max(4, min(len(self.findings.items), 11))
+            ideal = self.result_height or natural + self.unit(32 * (rows - 6)) + 2
+            height = min(max_h, max(ideal, minimum))
         else:
             minimum = height = min(max_h, natural)
         root.minsize(min(self.unit(755), max_w), minimum)
         if root.state() == "zoomed":
             return
         width = min(max_w, max(root.winfo_width(), self.unit(755)))
-        if mode == "running" and previous == "results":
+        if mode == "running" and previous == "results" and self.result_height:
             height = min(max_h, max(height, self.result_height))
         size = f"{width}x{height}"
         if root.winfo_y() + height > max_h + 50:
@@ -470,7 +594,7 @@ class Window:
         view = None
         if self.last_report and self.last_report["issues"]:
             view = self.findings.view()
-            if self.root.state() == "normal":
+            if self.root.state() == "normal" and self.layout_mode == "results":
                 self.result_height = self.root.winfo_height()
         editing = self.layout_mode == "settings"
         self.zh = not self.zh
@@ -517,7 +641,32 @@ class Window:
         self.written.append(path)
         self.summary(self.last_report, keep_filter=True)
 
-    def start(self):
+    def save_recopy(self, indices):
+        if self.running or not self.last_report or not indices:
+            return
+        path = filedialog.asksaveasfilename(
+            title=self.t(
+                "Save the list outside both folders", "将清单保存到两个目录之外"
+            ),
+            initialfile="recopy.txt",
+            defaultextension=".txt",
+            filetypes=[(self.t("Text", "文本文件"), "*.txt")],
+        )
+        if not path:
+            return
+        try:
+            save_list(self.last_report, path, indices=indices)
+        except (ValueError, OSError, RuntimeError) as exc:
+            messagebox.showerror(
+                self.t("Could not save", "保存失败"),
+                error_message(exc, self.t("en", "zh")),
+            )
+            return
+        self.written.append(path)
+        self.findings.selected()
+        self.findings.feedback.configure(text=self.t("List saved", "清单已保存"))
+
+    def start(self, *, fresh=False):
         if self.running:
             return
         if sys.platform == "win32":
@@ -537,16 +686,15 @@ class Window:
             self.layout("message")
             self.entries[0 if not src else 1].focus_set()
             return
-        if not self.options.get():
+        self.write_outputs = self.options.get() and not fresh
+        if not self.write_outputs:
             report = checkpoint = resume = ""
         self.stop.clear()
         self.running = True
         self.latest = None
         for control in self.controls:
             control.configure(state="disabled")
-        self.save_button.pack_forget()
         self.cancel.configure(state="normal")
-        self.cancel.pack(side="left", padx=self.unit(9))
         self.progress.grid()
         self.status.configure(text=self.t("Scanning…", "扫描中…"), fg=ACTION)
         self.show("")
@@ -582,6 +730,9 @@ class Window:
                 phase = {
                     "scan": self.t("Scanning", "扫描中"),
                     "compare": self.t("Comparing", "核对中"),
+                    "locate": self.t(
+                        "Checking other paths", "核对其他位置的同大小文件"
+                    ),
                     "rescan": self.t("Rechecking", "复查中"),
                 }.get(p["phase"], "")
                 count = (
@@ -615,7 +766,6 @@ class Window:
             control.configure(state="normal")
         self.cancel.configure(state="disabled")
         self.cancel.pack_forget()
-        self.save_button.pack(side="left", padx=self.unit(9))
         if result is None:
             self.status.configure(
                 text=self.t("Could not finish", "未完成核对"), fg=ERROR
@@ -624,7 +774,7 @@ class Window:
             self.footer.configure(text="")
             self.layout("message")
             return
-        if self.options.get():
+        if self.write_outputs:
             for field in self.paths[2:4]:
                 if field.get():
                     self.written.append(field.get())
@@ -689,6 +839,54 @@ class Window:
             self.detail(None)
         self.layout("results" if result["issues"] else "message", resize=keep_filter)
 
+    def set_locations(self, item):
+        self.targets = [None, None]
+        if (
+            item
+            and len(self.findings.table.selection()) == 1
+            and not self.findings.all_selected
+        ):
+            name, alt = item["path"], item.get("same_content_at")
+            kind = item["kind"]
+            if kind in {
+                "missing",
+                "extra",
+                "changed",
+                "truncated",
+                "larger",
+                "conflict",
+            }:
+                left = alt if kind == "extra" else name
+                right = alt if kind == "missing" else name
+                for index, (root, rel) in enumerate(
+                    (("source", left), ("destination", right))
+                ):
+                    if rel:
+                        self.targets[index] = Path(self.last_report[root]) / rel
+        for index, button in enumerate(self.locators):
+            button.configure(state="normal" if self.targets[index] else "disabled")
+
+    def locate(self, index):
+        path = self.targets[index]
+        if not path or self.running or not self.last_report:
+            return
+        try:
+            from ._winshell import reveal
+
+            if not path.exists():
+                raise FileNotFoundError
+            reveal(path)
+        except (OSError, AttributeError):
+            messagebox.showerror(
+                self.t("Cannot show this file", "无法定位文件"),
+                self.t(
+                    "Check the drive and compare again.",
+                    "请检查磁盘连接和文件位置，再重新核对。",
+                )
+                + "\n"
+                + visible(str(path)),
+            )
+
     def detail(self, item):
         result = self.last_report
         if not result:
@@ -696,6 +894,7 @@ class Window:
         lang = self.t("en", "zh")
         words = LABELS[lang]
         details = self.details
+        self.set_locations(item)
         self.show("")
         details.configure(state="normal")
         if item:
@@ -706,6 +905,16 @@ class Window:
             counts_line = "    ".join(
                 f"{words[k]} {counts[k]:,}" for k in self.findings.kinds
             )
+            if self.findings.scope == "recopy":
+                counts_line = self.t(
+                    "Check which version to keep before replacing any files. The list contains original paths only.",
+                    "清单只列原件的相对路径。覆盖已有文件前，请先确认要保留哪个版本。",
+                )
+            elif self.findings.scope == "moved":
+                counts_line = self.t(
+                    "Copy path pairs puts the two names side by side, separated by a tab.",
+                    "“复制成对路径”将两列路径用制表符分开，可以粘贴到表格。",
+                )
             details.insert("end", counts_line + "\n", "totals")
         else:
             details.insert("end", words["scope"] + "\n")
@@ -737,7 +946,9 @@ class Window:
 def main():
     set_dpi()
     root = tk.Tk()
-    Window(root)
+    window = Window(root)
+    if sys.platform == "win32" and sys.argv[1:]:
+        window.receive_folders(sys.argv[1:])
     root.mainloop()
 
 

@@ -32,6 +32,9 @@ class Desktop(unittest.TestCase):
 
     def compare(self):
         self.window.start_button.invoke()
+        return self.wait_for_check()
+
+    def wait_for_check(self):
         deadline = time.monotonic() + 20
         while self.window.running:
             self.root.update()
@@ -74,7 +77,7 @@ class Desktop(unittest.TestCase):
             "spaceproof.gui.filedialog.asksaveasfilename", return_value=str(output)
         ):
             w.save_button.invoke()
-        self.assertEqual(output.read_text(encoding="utf-8").count("<tr><td>"), 502)
+        self.assertEqual(output.read_text(encoding="utf-8").count("</td></tr>"), 502)
         self.assertEqual(browser.term.get(), "dscf_500")
         self.assertEqual(len(browser.matches), 1)
         w.paths[1].set("")
@@ -251,3 +254,90 @@ class Desktop(unittest.TestCase):
         self.assertIsNone(w.last_report)
         self.assertFalse(w.panel_switch.winfo_manager())
         self.assertEqual(w.form.winfo_manager(), "grid")
+
+    def test_filtered_recopy_export_is_sorted_across_pages(self):
+        w = self.window
+        for i in range(203):
+            (self.a / f"图_{i:03}.jpg").write_bytes(b"x" * (i + 1))
+        (self.a / "unrelated").touch()
+        (self.b / "only in copy").write_bytes(b"ignored")
+        self.compare()
+        f = w.findings
+        f.buttons["recopy"].invoke()
+        f.sort_by("source")
+        f.term.set("图_")
+        output = self.base / "paths.txt"
+        with patch(
+            "spaceproof.gui.filedialog.asksaveasfilename", return_value=str(output)
+        ):
+            f.export_button.invoke()  # pending search has not reached the debounce delay
+        expected = [f"图_{i:03}.jpg" for i in reversed(range(203))]
+        self.assertEqual(output.read_text(encoding="utf-8").splitlines(), expected)
+        self.assertIn("203", f.export_button["text"])
+        self.assertEqual(len(f.table.get_children()), 200)
+        f.next.invoke()
+        self.assertEqual(len(f.table.get_children()), 3)
+        w.switch()
+        f = w.findings
+        self.assertEqual((f.page, f.scope, f.term.get()), (1, "recopy", "图_"))
+        f.term.set("absent")
+        f.filter()
+        self.assertTrue(f.export_button.instate(["disabled"]))
+        f.buttons["all"].invoke()
+        self.assertEqual(len(f.matches), 205)
+
+    def test_alternate_paths_and_fresh_comparison(self):
+        w = self.window
+        (self.a / "雪.jpg").write_bytes(b"photo")
+        (self.b / "after.jpg").write_bytes(b"photo")
+        (self.a / "forgotten").write_bytes(b"missing")
+        cache = self.base / "checkpoint.jsonl"
+        engine.verify(self.a, self.b, checkpoint=cache)
+        w.more.invoke()
+        w.paths[4].set(str(cache))
+        result = self.compare()
+        self.assertEqual(result["counts"]["resumed"], 1)
+        f = w.findings
+        self.assertEqual(len(f.recopy), 1)
+        f.buttons["recopy"].invoke()
+        self.assertTrue(w.locators[1].instate(["disabled"]))
+        f.buttons["moved"].invoke()
+        f.term.set("AFTER")
+        f.filter()
+        self.assertEqual(tuple(f.table["displaycolumns"]), ("path", "other", "source"))
+        self.assertEqual(len(f.matches), 1)
+        self.assertEqual(f.table.set(str(f.matches[0]), "other"), "after.jpg")
+        with (
+            patch.object(f, "clipboard_clear"),
+            patch.object(f, "clipboard_append") as append,
+        ):
+            f.copy.invoke()
+            append.assert_called_once_with("雪.jpg\tafter.jpg")
+        with patch("spaceproof._winshell.reveal") as reveal:
+            for index, path in enumerate([self.a / "雪.jpg", self.b / "after.jpg"]):
+                w.locators[index].invoke()
+                reveal.assert_called_with(path)
+        (self.b / "after.jpg").rename(self.b / "雪.jpg")
+        (self.b / "forgotten").write_bytes(b"missing")
+        w.paths[2].set(str(self.base / "future.html"))
+        w.panel_retry.invoke()
+        self.wait_for_check()
+        self.assertEqual(w.last_report["status"], "verified")
+        self.assertEqual(w.last_report["counts"]["resumed"], 0)
+        self.assertFalse((self.base / "future.html").exists())
+        self.assertEqual(w.written, [])
+        self.assertEqual(w.paths[4].get(), str(cache))
+        self.assertEqual(w.paths[2].get(), str(self.base / "future.html"))
+
+    def test_accept_folders_without_starting(self):
+        w = self.window
+        w.paths[0].set("")
+        w.paths[1].set("")
+        w.receive_folders([str(self.b)])
+        w.receive_folders([str(self.a)])
+        self.assertEqual([r.get() for r in w.paths[:2]], [str(self.b), str(self.a)])
+        w.receive_folders([str(self.a), str(self.b)])
+        w.receive_folders([str(self.b / "first")])
+        self.assertEqual([r.get() for r in w.paths[:2]], [str(self.a), str(self.b)])
+        self.assertFalse(w.running)
+        self.assertIsNone(w.last_report)

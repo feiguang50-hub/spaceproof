@@ -12,7 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
 
-from .report import explain, render
+from .plan import recopy_indices
+from .report import describe, explain, render
 
 if os.name == "nt":
     from . import _winchange
@@ -249,6 +250,29 @@ def _names(entries, originals):
     return result
 
 
+def _possible_moves(issues, left, right, original_ids):
+    """Pair only unambiguous, nonempty files. Size is a filter, never proof."""
+    missing, extra = {}, {}
+    for row in issues:
+        kind, path = row["kind"], row["path"]
+        if kind == "missing":
+            entry, buckets = left[path], missing
+        elif kind == "extra":
+            entry, buckets = right[path], extra
+        else:
+            continue
+        if entry.kind != "file" or not entry.size:
+            continue
+        buckets[entry.size] = None if entry.size in buckets else row
+    for size, src in missing.items():
+        dst = extra.get(size)
+        if not src or not dst:
+            continue
+        file = right[dst["path"]]
+        if (file.device, file.inode) not in original_ids:
+            yield src, dst
+
+
 def _verdict(counts, cancelled, files):
     if cancelled or any(counts[k] for k in ("unreadable", "unstable", "skipped")):
         return "incomplete"
@@ -286,6 +310,30 @@ def save_report(result, path, lang="en"):
     _write_report(result, _report_path(path, roots), lang)
 
 
+def _list_path(path, roots):
+    target = _external(path, roots)
+    if target.suffix.lower() != ".txt":
+        raise ValueError("Use .txt for the file list.")
+    return target
+
+
+def save_list(result, path, *, indices=None):
+    """Write only eligible paths, in the current filtered order if supplied."""
+    selected = recopy_indices(result)
+    if indices is not None:
+        allowed = set(selected)
+        selected = list(dict.fromkeys(indices))
+        if any(i not in allowed for i in selected):
+            raise ValueError("Invalid file list.")
+    if not selected:
+        raise ValueError("No files to list.")
+    roots = _root(result["source"]), _root(result["destination"])
+    output = _list_path(path, roots)
+    with output.open("x", encoding="utf-8", newline="\n") as stream:
+        for i in selected:
+            stream.write(result["issues"][i]["path"] + "\n")
+
+
 def _priority(issue):
     # Keep the limited desktop and CLI previews useful in a large shared
     # destination. Preserve scan order within each group.
@@ -302,6 +350,7 @@ def verify(
     checkpoint=None,
     resume=None,
     report=None,
+    recopy_list=None,
     lang="en",
     progress=None,
     cancel=None,
@@ -313,6 +362,7 @@ def verify(
     if _inside(src, dst) or _inside(dst, src):
         raise ValueError("Choose separate, non-nested folders.")
     export = _report_path(report, roots) if report is not None else None
+    listing = _list_path(recopy_list, roots) if recopy_list is not None else None
     state = _external(checkpoint, roots) if checkpoint is not None else None
     if state and (state.suffix.lower() != ".jsonl" or state == export):
         raise ValueError("Choose a separate .jsonl checkpoint file.")
@@ -322,6 +372,7 @@ def verify(
     )
     counts = dict.fromkeys(KINDS, 0)
     issues = []
+    located = []
     cancelled = False
     phase, done, total = "scan", 0, 0
     last = 0.0
@@ -456,6 +507,36 @@ def verify(
                         counts["matched"] += 1
                     if log is not None:
                         print(json.dumps([name, *signatures]), file=log, flush=True)
+            # Compare only pairs that are unique on both sides. This can explain
+            # a missing path, but never increases the count of matching paths.
+            pairs = list(_possible_moves(issues, left, right, original_ids))
+            if pairs:
+                phase, done, total = "locate", 0, len(pairs)
+                notify(force=True)
+            for done, (original, other) in enumerate(pairs):
+                stop()
+                name, alt = original["path"], other["path"]
+                notify(name)
+                try:
+                    kind, _ = _compare(
+                        src / name,
+                        dst / alt,
+                        left[name],
+                        right[alt],
+                        stop,
+                        block_progress if progress else None,
+                    )
+                except _Unstable:
+                    issue(name, "unstable")
+                    continue
+                except OSError:
+                    issue(name, "unreadable")
+                    continue
+                if kind == "matched":
+                    located.append((original, other))
+                elif original.get("candidate") == alt:
+                    original["candidate_differs"] = True
+                    original["detail"] = describe(original, lang)
             phase, done, total = "rescan", 0, 0
             notify(force=True)
             for root, first, errors, side in (
@@ -473,6 +554,13 @@ def verify(
             stop()
         except _Stopped:
             cancelled = True
+    if not cancelled and not any(
+        counts[k] for k in ("unstable", "unreadable", "skipped")
+    ):
+        for original, other in located:
+            for row, alt in ((original, other), (other, original)):
+                row["same_content_at"] = alt["path"]
+                row["detail"] = describe(row, lang)
     files = sum(entry.kind == "file" for entry in left.values())
     issues.sort(key=_priority)
     result = {
@@ -488,6 +576,11 @@ def verify(
     }
     if os.name == "nt" and not same_volume:
         result["shared_disks"] = _winchange.shared_disks(src, dst)
+    if listing:
+        result["recopy_list"] = None
+        if recopy_indices(result):
+            save_list(result, listing)
+            result["recopy_list"] = str(listing)
     if export:
         _write_report(result, export, lang)
     return result

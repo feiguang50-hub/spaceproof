@@ -22,6 +22,8 @@ def smoke_test():
                 path.mkdir()
                 window.paths[i].set(str(path))
                 (path / "example").write_bytes(bytes([i]))
+            (original / "old.jpg").write_bytes(b"same")
+            (copy / "new.jpg").write_bytes(b"same")
             window.switch()
             window.start_button.invoke()
             deadline = time.monotonic() + 10
@@ -30,7 +32,20 @@ def smoke_test():
                 time.sleep(0.01)
             if not window.last_report or window.last_report["counts"]["changed"] != 1:
                 return 1
-            if len(window.findings.table.get_children()) != 1:
+            findings = window.findings
+            if len(findings.table.get_children()) != 3:
+                return 1
+            findings.buttons["moved"].invoke()
+            if (
+                len(findings.matches) != 1
+                or findings.table.set(str(findings.matches[0]), "other") != "new.jpg"
+            ):
+                return 1
+            findings.buttons["recopy"].invoke()
+            if (
+                len(findings.matches) != 1
+                or findings.table.set(str(findings.matches[0]), "path") != "example"
+            ):
                 return 1
         return 0
     finally:
