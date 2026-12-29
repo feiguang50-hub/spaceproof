@@ -316,7 +316,8 @@ class Desktop(unittest.TestCase):
         with patch("spaceproof._winshell.reveal") as reveal:
             for index, path in enumerate([self.a / "雪.jpg", self.b / "after.jpg"]):
                 w.locators[index].invoke()
-                reveal.assert_called_with(path)
+                # Windows may supply an 8.3 spelling for the temporary directory.
+                reveal.assert_called_with(path.resolve(strict=True))
         (self.b / "after.jpg").rename(self.b / "雪.jpg")
         (self.b / "forgotten").write_bytes(b"missing")
         w.paths[2].set(str(self.base / "future.html"))
